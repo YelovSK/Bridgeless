@@ -1,20 +1,19 @@
 using System.Diagnostics;
-using System.Runtime.InteropServices;
 using Avalonia.Media;
+using ScreenCapture.NET;
 
 namespace PhilipsBT;
 
 public enum ScreenZone { Left, Whole, Right }
 
 /// <summary>
-/// Repeatedly shrinks the primary screen to a few pixels and sets each light to the average color of its
+/// Repeatedly captures the screen, shrunk to a few pixels on the GPU, and sets each light to the average color of its
 /// zone of the screen.
 /// </summary>
 sealed class ScreenSync
 {
     readonly Dictionary<string, ScreenZone> zones = [];
     HueLight? identifying;
-    const int Width = 64, Height = 36;
     const string InstantSetting = "screen-instant";
     PeriodicTimer? timer;
     readonly Func<IReadOnlyList<HueLight>> getLights;
@@ -54,23 +53,40 @@ sealed class ScreenSync
         }
     }
 
-    // Started from the UI thread, so everything except the capture itself runs there, as HueLight requires.
+    // Started from the UI thread, so everything except capturing and averaging runs there, as HueLight requires.
     async Task RunAsync(CancellationToken token)
     {
+        using var service = new DX11ScreenCaptureService();
+        var display = service.GetGraphicsCards().SelectMany(service.GetDisplays).First();
+        var capture = service.GetScreenCapture(display);
+        // The GPU halves the image this many times before it's copied back; ~64 px wide is plenty for averages.
+        var downscale = Math.Max(0, (int)Math.Round(Math.Log2(display.Width / 64.0)));
+        var screen = capture.RegisterCaptureZone(0, 0, display.Width, display.Height, downscale);
+
         using var timer = this.timer = new PeriodicTimer(Interval);
         try
         {
             while (await timer.WaitForNextTickAsync(token))
             {
-                var pixels = await Task.Run(() =>
+                var averages = await Task.Run(() =>
                 {
                     var started = Stopwatch.GetTimestamp();
-                    var pixels = Capture();
+                    capture.CaptureScreen();
+                    using var _ = screen.Lock();
+                    var pixels = screen.RawBuffer;
+                    var (stride, width, height) = (screen.Stride, screen.Width, screen.Height);
+                    // Indexed by ScreenZone.
+                    (Color, byte)[] averages =
+                    [
+                        Average(pixels, stride, height, 0, width / 2),
+                        Average(pixels, stride, height, 0, width),
+                        Average(pixels, stride, height, width / 2, width),
+                    ];
                     captureTotal += Stopwatch.GetElapsedTime(started);
                     captures++;
-                    return pixels;
+                    return averages;
                 }, token);
-                Apply(pixels);
+                Apply(averages);
             }
         }
         catch (OperationCanceledException)
@@ -83,7 +99,7 @@ sealed class ScreenSync
         }
     }
 
-    void Apply(byte[] pixels)
+    void Apply((Color Color, byte Brightness)[] averages)
     {
         var lights = getLights();
         if (lights.Count == 0)
@@ -93,13 +109,7 @@ sealed class ScreenSync
         {
             if (light == identifying)
                 continue;
-            var (x0, x1) = GetZone(light) switch
-            {
-                ScreenZone.Left => (0, Width / 2),
-                ScreenZone.Right => (Width / 2, Width),
-                _ => (0, Width),
-            };
-            var (color, screenBrightness) = Average(pixels, x0, x1);
+            var (color, screenBrightness) = averages[(int)GetZone(light)];
             var brightness = (byte)Math.Max(1, screenBrightness * BrightnessPercent / 100);
             if (IsNoticeableChange(light, brightness, color))
                 light.SetOnBrightnessColor(brightness, color, fade: !Instant);
@@ -179,14 +189,14 @@ sealed class ScreenSync
     }
 
     /// <returns>Average color of columns [x0, x1), and a brightness (1–254) from how bright that area is.</returns>
-    static (Color Color, byte Brightness) Average(byte[] bgra, int x0, int x1)
+    static (Color Color, byte Brightness) Average(ReadOnlySpan<byte> bgra, int stride, int height, int x0, int x1)
     {
         double r = 0, g = 0, b = 0, level = 0;
         int lit = 0, total = 0;
-        for (var y = 0; y < Height; y++)
+        for (var y = 0; y < height; y++)
         for (var x = x0; x < x1; x++)
         {
-            var i = (y * Width + x) * 4;
+            var i = y * stride + x * 4;
             var max = Math.Max(bgra[i + 2], Math.Max(bgra[i + 1], bgra[i]));
             level += max;
             total++;
@@ -209,49 +219,4 @@ sealed class ScreenSync
         byte Boost(double c) => (byte)Math.Clamp(gray + (c - gray) * 1.6, 0, 255);
         return (Color.FromRgb(Boost(r), Boost(g), Boost(b)), brightness);
     }
-
-    static unsafe byte[] Capture()
-    {
-        var pixels = new byte[Width * Height * 4];
-        var screen = GetDC(0);
-        var memory = CreateCompatibleDC(screen);
-        var bitmap = CreateCompatibleBitmap(screen, Width, Height);
-        var previous = SelectObject(memory, bitmap);
-        // Samples pixels instead of blending them, which is several times faster; averaging hides the noise.
-        SetStretchBltMode(memory, COLORONCOLOR);
-        StretchBlt(memory, 0, 0, Width, Height, screen, 0, 0, GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN), SRCCOPY);
-        SelectObject(memory, previous);
-
-        // Negative height = top-down rows.
-        var header = new BitmapInfoHeader { Size = sizeof(BitmapInfoHeader), Width = Width, Height = -Height, Planes = 1, BitCount = 32 };
-        fixed (byte* p = pixels)
-            GetDIBits(memory, bitmap, 0, Height, p, &header, 0);
-
-        DeleteObject(bitmap);
-        DeleteDC(memory);
-        ReleaseDC(0, screen);
-        return pixels;
-    }
-
-    const int SM_CXSCREEN = 0, SM_CYSCREEN = 1, COLORONCOLOR = 3, SRCCOPY = 0x00CC0020;
-
-    [StructLayout(LayoutKind.Sequential)]
-    struct BitmapInfoHeader
-    {
-        public int Size, Width, Height;
-        public short Planes, BitCount;
-        public int Compression, SizeImage, XPelsPerMeter, YPelsPerMeter, ClrUsed, ClrImportant;
-    }
-
-    [DllImport("user32.dll")] static extern nint GetDC(nint hwnd);
-    [DllImport("user32.dll")] static extern int ReleaseDC(nint hwnd, nint hdc);
-    [DllImport("user32.dll")] static extern int GetSystemMetrics(int index);
-    [DllImport("gdi32.dll")] static extern nint CreateCompatibleDC(nint hdc);
-    [DllImport("gdi32.dll")] static extern nint CreateCompatibleBitmap(nint hdc, int width, int height);
-    [DllImport("gdi32.dll")] static extern nint SelectObject(nint hdc, nint obj);
-    [DllImport("gdi32.dll")] static extern int SetStretchBltMode(nint hdc, int mode);
-    [DllImport("gdi32.dll")] static extern bool StretchBlt(nint dest, int x, int y, int w, int h, nint src, int sx, int sy, int sw, int sh, int rop);
-    [DllImport("gdi32.dll")] static extern unsafe int GetDIBits(nint hdc, nint bitmap, int start, int lines, byte* bits, BitmapInfoHeader* info, int usage);
-    [DllImport("gdi32.dll")] static extern bool DeleteObject(nint obj);
-    [DllImport("gdi32.dll")] static extern bool DeleteDC(nint hdc);
 }
