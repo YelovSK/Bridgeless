@@ -32,6 +32,8 @@ public partial class FlyoutWindow : Window
         };
         ScreenSyncBrightness.Value = screenSync.BrightnessPercent;
         ScreenSyncBrightness.ValueChanged += (_, e) => screenSync.BrightnessPercent = (int)e.NewValue;
+        ScreenSyncSpeed.SelectedIndex = screenSync.Instant ? 1 : 0;
+        ScreenSyncSpeed.SelectionChanged += (_, _) => screenSync.Instant = ScreenSyncSpeed.SelectedIndex == 1;
         screenSync.Measured += stats => ScreenSyncStats.Text = stats;
         Deactivated += (_, _) =>
         {

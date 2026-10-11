@@ -15,7 +15,8 @@ sealed class ScreenSync
     readonly Dictionary<string, ScreenZone> zones = [];
     HueLight? identifying;
     const int Width = 64, Height = 36;
-    static readonly TimeSpan Interval = TimeSpan.FromMilliseconds(50);
+    const string InstantSetting = "screen-instant";
+    PeriodicTimer? timer;
     readonly Func<IReadOnlyList<HueLight>> getLights;
     CancellationTokenSource? running;
     long lastReport = Stopwatch.GetTimestamp();
@@ -56,7 +57,7 @@ sealed class ScreenSync
     // Started from the UI thread, so everything except the capture itself runs there, as HueLight requires.
     async Task RunAsync(CancellationToken token)
     {
-        using var timer = new PeriodicTimer(Interval);
+        using var timer = this.timer = new PeriodicTimer(Interval);
         try
         {
             while (await timer.WaitForNextTickAsync(token))
@@ -74,6 +75,11 @@ sealed class ScreenSync
         }
         catch (OperationCanceledException)
         {
+        }
+        finally
+        {
+            if (this.timer == timer)
+                this.timer = null;
         }
     }
 
@@ -96,7 +102,7 @@ sealed class ScreenSync
             var (color, screenBrightness) = Average(pixels, x0, x1);
             var brightness = (byte)Math.Max(1, screenBrightness * BrightnessPercent / 100);
             if (IsNoticeableChange(light, brightness, color))
-                light.SetOnBrightnessColor(brightness, color);
+                light.SetOnBrightnessColor(brightness, color, fade: !Instant);
         }
 
         if (Stopwatch.GetElapsedTime(lastReport) >= TimeSpan.FromSeconds(1))
@@ -106,6 +112,23 @@ sealed class ScreenSync
             (lastReport, captureTotal, captures) = (Stopwatch.GetTimestamp(), TimeSpan.Zero, 0);
         }
     }
+
+    /// <summary>
+    /// Instant: colors switch without fading and update more often, since writes take ~25 ms. Otherwise the light's
+    /// own 100 ms fade smooths the steps between updates.
+    /// </summary>
+    public bool Instant
+    {
+        get;
+        set
+        {
+            field = value;
+            Settings.Set(InstantSetting, value);
+            timer?.Period = Interval;
+        }
+    } = Settings.Get(InstantSetting);
+
+    TimeSpan Interval => TimeSpan.FromMilliseconds(Instant ? 33 : 50);
 
     const string BrightnessSetting = "screen-brightness";
 
