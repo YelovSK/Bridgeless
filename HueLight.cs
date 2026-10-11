@@ -162,7 +162,8 @@ public sealed class HueLight : IDisposable
             State = State with { On = true, Brightness = brightness };
         Tint = color;
         var (x, y) = ColorMath.ColorToXy(color);
-        byte[] bytes = [0x01, 0x01, 0x01, 0x02, 0x01, brightness, 0x04, 0x04, 0, 0, 0, 0];
+        // On, brightness, xy, and a 100 ms transition (in 100 ms units) instead of the light's slower default fade.
+        byte[] bytes = [0x01, 0x01, 0x01, 0x02, 0x01, brightness, 0x04, 0x04, 0, 0, 0, 0, 0x05, 0x02, 0x01, 0x00];
         BitConverter.TryWriteBytes(bytes.AsSpan(8, 2), (ushort)(x * 0xFFFF));
         BitConverter.TryWriteBytes(bytes.AsSpan(10, 2), (ushort)(y * 0xFFFF));
         Send(CombinedChar, bytes);
