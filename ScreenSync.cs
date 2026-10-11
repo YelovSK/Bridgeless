@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Runtime.InteropServices;
 using Avalonia.Media;
 using Avalonia.Threading;
@@ -13,6 +14,12 @@ sealed class ScreenSync
     const int Width = 32, Height = 18;
     readonly DispatcherTimer timer = new() { Interval = TimeSpan.FromMilliseconds(200) };
     readonly Func<IReadOnlyList<HueLight>> getLights;
+    long lastReport = Stopwatch.GetTimestamp();
+    TimeSpan captureTotal;
+    int captures;
+
+    /// <summary>Raised about once a second with capture and per-light write timings.</summary>
+    public event Action<string>? Measured;
 
     public ScreenSync(Func<IReadOnlyList<HueLight>> getLights)
     {
@@ -32,7 +39,10 @@ sealed class ScreenSync
         if (lights.Count == 0)
             return;
 
+        var started = Stopwatch.GetTimestamp();
         var pixels = Capture();
+        captureTotal += Stopwatch.GetElapsedTime(started);
+        captures++;
         for (var i = 0; i < lights.Count; i++)
         {
             var (color, brightness) = Average(pixels, Width * i / lights.Count, Width * (i + 1) / lights.Count);
@@ -40,6 +50,13 @@ sealed class ScreenSync
             var light = lights[lights.Count - 1 - i];
             light.SetRgb(color);
             light.SetBrightness(brightness);
+        }
+
+        if (Stopwatch.GetElapsedTime(lastReport) >= TimeSpan.FromSeconds(1))
+        {
+            var lines = lights.Select((l, i) => $"Light {i + 1}: {l.Stats.Take()}").Prepend($"Capture: avg {captureTotal.TotalMilliseconds / captures:0.0} ms");
+            Measured?.Invoke(string.Join("\n", lines));
+            (lastReport, captureTotal, captures) = (Stopwatch.GetTimestamp(), TimeSpan.Zero, 0);
         }
     }
 

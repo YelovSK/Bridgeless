@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Runtime.InteropServices.WindowsRuntime;
 using Avalonia.Media;
@@ -25,6 +26,8 @@ public sealed class HueLight : IDisposable
     readonly HashSet<Guid> writing = [];
 
     public string Name { get; }
+
+    public WriteStats Stats { get; } = new();
 
     /// <summary>Raised on the UI thread whenever any light's <see cref="State"/> or <see cref="Tint"/> changes.</summary>
     public static event Action? AnyChanged;
@@ -149,6 +152,8 @@ public sealed class HueLight : IDisposable
             return;
         if (!writing.Add(id))
         {
+            if (pending.ContainsKey(id))
+                Stats.Dropped++;
             pending[id] = value;
             return;
         }
@@ -157,7 +162,9 @@ public sealed class HueLight : IDisposable
         {
             do
             {
+                var started = Stopwatch.GetTimestamp();
                 var status = await characteristic.WriteValueAsync(value.AsBuffer());
+                Stats.Add(Stopwatch.GetElapsedTime(started));
                 if (status != GattCommunicationStatus.Success)
                 {
                     pending.Remove(id);
@@ -181,5 +188,34 @@ public sealed class HueLight : IDisposable
     {
         session.Dispose();
         device.Dispose();
+    }
+}
+
+/// <summary>Bluetooth write timings, collected until the next <see cref="Take"/>.</summary>
+public sealed class WriteStats
+{
+    int writes;
+    TimeSpan total, max;
+    long since = Stopwatch.GetTimestamp();
+
+    /// <summary>Values replaced by a newer one before they could be sent.</summary>
+    public int Dropped { get; set; }
+
+    public void Add(TimeSpan elapsed)
+    {
+        writes++;
+        total += elapsed;
+        max = elapsed > max ? elapsed : max;
+    }
+
+    /// <summary>Summarizes and resets.</summary>
+    public string Take()
+    {
+        var seconds = Stopwatch.GetElapsedTime(since).TotalSeconds;
+        var summary = writes == 0
+            ? "no writes"
+            : $"{writes / seconds:0.#} writes/s · avg {total.TotalMilliseconds / writes:0} ms · max {max.TotalMilliseconds:0} ms · {Dropped / seconds:0.#} dropped/s";
+        (writes, total, max, Dropped, since) = (0, TimeSpan.Zero, TimeSpan.Zero, 0, Stopwatch.GetTimestamp());
+        return summary;
     }
 }
