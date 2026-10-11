@@ -187,13 +187,27 @@ public sealed class HueLight : IDisposable
 
     /// <summary>
     /// Asks Windows for a short connection interval, which makes writes much faster at some radio power cost.
-    /// Returns the request's status; the request holds until <see cref="ReleaseFastConnection"/>.
+    /// The request holds until <see cref="ReleaseFastConnection"/>.
     /// </summary>
-    public string RequestFastConnection()
+    public void RequestFastConnection()
     {
         fastConnection?.Dispose();
         fastConnection = device.RequestPreferredConnectionParameters(BluetoothLEPreferredConnectionParameters.ThroughputOptimized);
-        return fastConnection.Status.ToString();
+    }
+
+    /// <summary>The fast-connection request's status and the connection interval Windows actually negotiated.</summary>
+    public string DescribeConnection()
+    {
+        var request = fastConnection?.Status.ToString() ?? "not requested";
+        try
+        {
+            // The interval is in units of 1.25 ms.
+            return $"fast: {request} · interval {device.GetConnectionParameters().ConnectionInterval * 1.25:0.#} ms";
+        }
+        catch (COMException)
+        {
+            return $"fast: {request} · interval unknown";
+        }
     }
 
     public void ReleaseFastConnection()

@@ -17,7 +17,6 @@ sealed class ScreenSync
     long lastReport = Stopwatch.GetTimestamp();
     TimeSpan captureTotal;
     int captures;
-    string fastConnectionStatus = "";
 
     /// <summary>Raised about once a second with capture and per-light write timings.</summary>
     public event Action<string>? Measured;
@@ -33,7 +32,7 @@ sealed class ScreenSync
                 return;
             foreach (var light in getLights())
                 if (value)
-                    fastConnectionStatus = light.RequestFastConnection();
+                    light.RequestFastConnection();
                 else
                     light.ReleaseFastConnection();
 
@@ -91,7 +90,7 @@ sealed class ScreenSync
 
         if (Stopwatch.GetElapsedTime(lastReport) >= TimeSpan.FromSeconds(1))
         {
-            var lines = lights.Select((l, i) => $"Light {i + 1}: {l.Stats.Take()}").Prepend($"Capture: avg {captureTotal.TotalMilliseconds / captures:0.0} ms · fast connection: {fastConnectionStatus}");
+            var lines = lights.Select((l, i) => $"Light {i + 1}: {l.Stats.Take()}\n    {l.DescribeConnection()}").Prepend($"Capture: avg {captureTotal.TotalMilliseconds / captures:0.0} ms");
             Measured?.Invoke(string.Join("\n", lines));
             (lastReport, captureTotal, captures) = (Stopwatch.GetTimestamp(), TimeSpan.Zero, 0);
         }
