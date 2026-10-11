@@ -1,14 +1,13 @@
-<Window x:Class="PhilipsBT.FlyoutWindow"
-        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+<Window xmlns="https://github.com/avaloniaui"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        x:Class="PhilipsBT.FlyoutWindow"
         Title="Hue lights"
         Width="320"
         SizeToContent="Height"
-        WindowStyle="None"
-        ResizeMode="NoResize"
+        WindowDecorations="None"
+        CanResize="False"
         ShowInTaskbar="False"
-        Topmost="True"
-        Deactivated="OnDeactivated">
+        Topmost="True">
     <StackPanel Margin="16">
         <TextBlock x:Name="Status" TextWrapping="Wrap" Opacity="0.7" />
         <StackPanel x:Name="Cards" />

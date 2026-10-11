@@ -1,5 +1,6 @@
-using System.Windows;
-using System.Windows.Controls;
+using Avalonia.Controls;
+using Avalonia.Controls.Primitives;
+using Avalonia.Interactivity;
 
 namespace PhilipsBT;
 
@@ -14,8 +15,8 @@ public partial class LightCard : UserControl
         InitializeComponent();
         this.light = light;
         LightName.Text = light.Name;
-        TemperaturePanel.Visibility = light.SupportsTemperature ? Visibility.Visible : Visibility.Collapsed;
-        ColorPanel.Visibility = light.SupportsColor ? Visibility.Visible : Visibility.Collapsed;
+        TemperaturePanel.IsVisible = light.SupportsTemperature;
+        ColorPanel.IsVisible = light.SupportsColor;
         light.Unreachable += () => SetReachable(false);
         syncing = false;
     }
@@ -30,7 +31,6 @@ public partial class LightCard : UserControl
 
         syncing = true;
         Power.IsChecked = state.On;
-        Power.Content = state.On ? "On" : "Off";
         Brightness.Value = state.Brightness;
         syncing = false;
     }
@@ -42,26 +42,25 @@ public partial class LightCard : UserControl
         Controls.IsEnabled = reachable;
     }
 
-    void OnPowerClick(object sender, RoutedEventArgs e)
+    void OnPowerChanged(object? sender, RoutedEventArgs e)
     {
-        var on = Power.IsChecked == true;
-        Power.Content = on ? "On" : "Off";
-        light.SetPower(on);
+        if (!syncing)
+            light.SetPower(Power.IsChecked == true);
     }
 
-    void OnBrightnessChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
+    void OnBrightnessChanged(object? sender, RangeBaseValueChangedEventArgs e)
     {
         if (!syncing)
             light.SetBrightness((byte)e.NewValue);
     }
 
-    void OnTemperatureChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
+    void OnTemperatureChanged(object? sender, RangeBaseValueChangedEventArgs e)
     {
         if (!syncing)
             light.SetTemperature((int)e.NewValue);
     }
 
-    void OnHueChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
+    void OnHueChanged(object? sender, RangeBaseValueChangedEventArgs e)
     {
         if (syncing)
             return;

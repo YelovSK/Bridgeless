@@ -1,6 +1,6 @@
 using System.Runtime.InteropServices;
-using System.Windows;
-using System.Windows.Interop;
+using Avalonia;
+using Avalonia.Controls;
 
 namespace PhilipsBT;
 
@@ -13,7 +13,12 @@ public partial class FlyoutWindow : Window
     public FlyoutWindow()
     {
         InitializeComponent();
-        SourceInitialized += (_, _) => RoundCorners();
+        Deactivated += (_, _) =>
+        {
+            Hide();
+            hiddenAt = DateTime.Now;
+        };
+        Opened += (_, _) => RoundCorners();
     }
 
     public async Task RescanAsync()
@@ -22,7 +27,7 @@ public partial class FlyoutWindow : Window
             light.Dispose();
         Cards.Children.Clear();
         Status.Text = "Looking for paired Hue lights…";
-        Status.Visibility = Visibility.Visible;
+        Status.IsVisible = true;
 
         lights = await HueLight.FindPairedAsync();
         foreach (var light in lights)
@@ -31,7 +36,7 @@ public partial class FlyoutWindow : Window
         if (lights.Count == 0)
             Status.Text = "No paired Hue lights found. Make the light discoverable in the Hue app, pair it in Windows Bluetooth settings, then rescan from the tray menu.";
         else
-            Status.Visibility = Visibility.Collapsed;
+            Status.IsVisible = false;
 
         if (IsVisible)
             await RefreshCardsAsync();
@@ -47,30 +52,27 @@ public partial class FlyoutWindow : Window
         }
 
         Show();
-        UpdateLayout();
-        var area = SystemParameters.WorkArea;
-        Left = area.Right - ActualWidth - ScreenGap;
-        Top = area.Bottom - ActualHeight - ScreenGap;
+        if (Screens.ScreenFromWindow(this) is { } screen)
+        {
+            var area = screen.WorkingArea;
+            var size = PixelSize.FromSize(Bounds.Size, screen.Scaling);
+            var gap = (int)(ScreenGap * screen.Scaling);
+            Position = new PixelPoint(area.Right - size.Width - gap, area.Bottom - size.Height - gap);
+        }
         Activate();
         _ = RefreshCardsAsync();
     }
 
-    async Task RefreshCardsAsync()
-    {
-        await Task.WhenAll(Cards.Children.OfType<LightCard>().Select(card => card.RefreshAsync()));
-    }
-
-    void OnDeactivated(object? sender, EventArgs e)
-    {
-        Hide();
-        hiddenAt = DateTime.Now;
-    }
+    Task RefreshCardsAsync() =>
+        Task.WhenAll(Cards.Children.OfType<LightCard>().Select(card => card.RefreshAsync()));
 
     void RoundCorners()
     {
+        if (TryGetPlatformHandle()?.Handle is not { } hwnd)
+            return;
         const int DWMWA_WINDOW_CORNER_PREFERENCE = 33, DWMWCP_ROUND = 2;
         var preference = DWMWCP_ROUND;
-        DwmSetWindowAttribute(new WindowInteropHelper(this).Handle, DWMWA_WINDOW_CORNER_PREFERENCE, ref preference, sizeof(int));
+        DwmSetWindowAttribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, ref preference, sizeof(int));
     }
 
     [DllImport("dwmapi.dll")]
