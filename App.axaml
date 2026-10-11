@@ -4,5 +4,11 @@
              RequestedThemeVariant="Default">
     <Application.Styles>
         <FluentTheme />
+        <!-- Fluent's tab items are sized for page navigation; here they're small option switches -->
+        <Style Selector="TabStripItem">
+            <Setter Property="FontSize" Value="13" />
+            <Setter Property="MinHeight" Value="0" />
+            <Setter Property="Padding" Value="6,4" />
+        </Style>
     </Application.Styles>
 </Application>
