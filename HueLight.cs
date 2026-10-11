@@ -26,7 +26,7 @@ public sealed class HueLight : IDisposable
     public string Name { get; }
 
     /// <summary>Raised on the UI thread when a write doesn't reach the light.</summary>
-    public event Action? Unreachable;
+    public event Action<HueLight>? Unreachable;
 
     HueLight(string name, BluetoothLEDevice device, GattSession session, Dictionary<Guid, GattCharacteristic> chars)
     {
@@ -130,7 +130,7 @@ public sealed class HueLight : IDisposable
                 if (status != GattCommunicationStatus.Success)
                 {
                     pending.Remove(id);
-                    Unreachable?.Invoke();
+                    Unreachable?.Invoke(this);
                     return;
                 }
             } while (pending.Remove(id, out value!));
@@ -138,7 +138,7 @@ public sealed class HueLight : IDisposable
         catch (Exception e) when (e is COMException or ObjectDisposedException)
         {
             pending.Remove(id);
-            Unreachable?.Invoke();
+            Unreachable?.Invoke(this);
         }
         finally
         {

@@ -1,18 +1,24 @@
 using System.Runtime.InteropServices;
 using Avalonia;
 using Avalonia.Controls;
+using Avalonia.Interactivity;
 
 namespace PhilipsBT;
 
 public partial class FlyoutWindow : Window
 {
     const int ScreenGap = 12;
+    // The only setting, so its existence is the whole format.
+    static readonly string SyncSettingPath = Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "PhilipsBT", "sync-enabled");
     List<HueLight> lights = [];
     DateTime hiddenAt;
 
     public FlyoutWindow()
     {
         InitializeComponent();
+        Sync.IsChecked = File.Exists(SyncSettingPath);
+        Sync.IsCheckedChanged += OnSyncChanged;
         Deactivated += (_, _) =>
         {
             Hide();
@@ -30,16 +36,39 @@ public partial class FlyoutWindow : Window
         Status.IsVisible = true;
 
         lights = await HueLight.FindPairedAsync();
-        foreach (var light in lights)
-            Cards.Children.Add(new LightCard(light));
+        SyncRow.IsVisible = lights.Count > 1;
 
         if (lights.Count == 0)
             Status.Text = "No paired Hue lights found. Make the light discoverable in the Hue app, pair it in Windows Bluetooth settings, then rescan from the tray menu.";
         else
             Status.IsVisible = false;
 
+        await RebuildCardsAsync();
+    }
+
+    async Task RebuildCardsAsync()
+    {
+        Cards.Children.Clear();
+        if (Sync.IsChecked == true && lights.Count > 1)
+            Cards.Children.Add(new LightCard("All lights", lights));
+        else
+            foreach (var light in lights)
+                Cards.Children.Add(new LightCard(light.Name, [light]));
+
         if (IsVisible)
             await RefreshCardsAsync();
+    }
+
+    async void OnSyncChanged(object? sender, RoutedEventArgs e)
+    {
+        if (Sync.IsChecked == true)
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(SyncSettingPath)!);
+            File.Create(SyncSettingPath).Dispose();
+        }
+        else
+            File.Delete(SyncSettingPath);
+        await RebuildCardsAsync();
     }
 
     public void Toggle()

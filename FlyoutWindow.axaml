@@ -9,6 +9,10 @@
         ShowInTaskbar="False"
         Topmost="True">
     <StackPanel Margin="16">
+        <DockPanel x:Name="SyncRow" IsVisible="False" Margin="0,0,0,8">
+            <ToggleSwitch x:Name="Sync" DockPanel.Dock="Right" OnContent="" OffContent="" />
+            <TextBlock Text="Sync lights" VerticalAlignment="Center" Opacity="0.7" />
+        </DockPanel>
         <TextBlock x:Name="Status" TextWrapping="Wrap" Opacity="0.7" />
         <StackPanel x:Name="Cards" />
     </StackPanel>

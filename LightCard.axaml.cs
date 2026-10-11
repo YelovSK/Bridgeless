@@ -1,31 +1,51 @@
+using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Controls.Primitives;
 using Avalonia.Interactivity;
 
 namespace PhilipsBT;
 
+/// <summary>Controls one light, or several in lockstep.</summary>
 public partial class LightCard : UserControl
 {
-    readonly HueLight light;
+    readonly IReadOnlyList<HueLight> lights;
     // Set while copying state into the controls (including XAML defaults during init), so it doesn't echo back as writes.
     bool syncing = true;
 
-    public LightCard(HueLight light)
+    public LightCard(string name, IReadOnlyList<HueLight> lights)
     {
         InitializeComponent();
-        this.light = light;
-        LightName.Text = light.Name;
-        TemperaturePanel.IsVisible = light.SupportsTemperature;
-        ColorPanel.IsVisible = light.SupportsColor;
-        light.Unreachable += () => SetReachable(false);
+        this.lights = lights;
+        LightName.Text = name;
+        TemperaturePanel.IsVisible = lights.Any(l => l.SupportsTemperature);
+        ColorPanel.IsVisible = lights.Any(l => l.SupportsColor);
         syncing = false;
+    }
+
+    protected override void OnAttachedToVisualTree(VisualTreeAttachmentEventArgs e)
+    {
+        base.OnAttachedToVisualTree(e);
+        foreach (var light in lights)
+            light.Unreachable += OnUnreachable;
+    }
+
+    protected override void OnDetachedFromVisualTree(VisualTreeAttachmentEventArgs e)
+    {
+        base.OnDetachedFromVisualTree(e);
+        foreach (var light in lights)
+            light.Unreachable -= OnUnreachable;
     }
 
     public async Task RefreshAsync()
     {
         Status.Text = "Connecting…";
-        var state = await light.ReadStateAsync();
-        SetReachable(state != null);
+        var states = await Task.WhenAll(lights.Select(l => l.ReadStateAsync()));
+        var unreachable = states.Count(s => s == null);
+        Status.Text = unreachable == 0 ? ""
+            : lights.Count == 1 ? "Unreachable"
+            : $"{unreachable} of {lights.Count} unreachable";
+        var state = states.FirstOrDefault(s => s != null);
+        Power.IsEnabled = Controls.IsEnabled = state != null;
         if (state == null)
             return;
 
@@ -35,28 +55,30 @@ public partial class LightCard : UserControl
         syncing = false;
     }
 
-    void SetReachable(bool reachable)
-    {
-        Status.Text = reachable ? "" : "Unreachable";
-        Power.IsEnabled = reachable;
-        Controls.IsEnabled = reachable;
-    }
+    void OnUnreachable(HueLight light) =>
+        Status.Text = lights.Count == 1 ? "Unreachable" : $"{light.Name} unreachable";
 
     void OnPowerChanged(object? sender, RoutedEventArgs e)
     {
-        if (!syncing)
+        if (syncing)
+            return;
+        foreach (var light in lights)
             light.SetPower(Power.IsChecked == true);
     }
 
     void OnBrightnessChanged(object? sender, RangeBaseValueChangedEventArgs e)
     {
-        if (!syncing)
+        if (syncing)
+            return;
+        foreach (var light in lights)
             light.SetBrightness((byte)e.NewValue);
     }
 
     void OnTemperatureChanged(object? sender, RangeBaseValueChangedEventArgs e)
     {
-        if (!syncing)
+        if (syncing)
+            return;
+        foreach (var light in lights)
             light.SetTemperature((int)e.NewValue);
     }
 
@@ -65,6 +87,7 @@ public partial class LightCard : UserControl
         if (syncing)
             return;
         var (x, y) = ColorMath.HueToXy(e.NewValue);
-        light.SetColor(x, y);
+        foreach (var light in lights)
+            light.SetColor(x, y);
     }
 }
