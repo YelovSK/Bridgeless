@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Runtime.InteropServices.WindowsRuntime;
 using Avalonia.Media;
@@ -17,14 +18,19 @@ public sealed class HueLight : IDisposable
     static readonly Guid BrightnessChar = Guid.Parse("932c32bd-0003-47a2-835a-a8d455b859dd");
     static readonly Guid TemperatureChar = Guid.Parse("932c32bd-0004-47a2-835a-a8d455b859dd");
     static readonly Guid ColorChar = Guid.Parse("932c32bd-0005-47a2-835a-a8d455b859dd");
+    // Takes several settings in one write as [id][length][value] entries; format per the HueBLE library.
+    static readonly Guid CombinedChar = Guid.Parse("932c32bd-0007-47a2-835a-a8d455b859dd");
 
     readonly BluetoothLEDevice device;
     readonly GattSession session;
+    BluetoothLEPreferredConnectionParametersRequest? fastConnection;
     readonly Dictionary<Guid, GattCharacteristic> chars;
     readonly Dictionary<Guid, byte[]> pending = [];
     readonly HashSet<Guid> writing = [];
 
     public string Name { get; }
+
+    public WriteStats Stats { get; } = new();
 
     /// <summary>Raised on the UI thread whenever any light's <see cref="State"/> or <see cref="Tint"/> changes.</summary>
     public static event Action? AnyChanged;
@@ -43,12 +49,29 @@ public sealed class HueLight : IDisposable
         private set { field = value; AnyChanged?.Invoke(); }
     }
 
-    /// <summary>Raised on the UI thread when a write doesn't reach the light.</summary>
-    public event Action<HueLight>? Unreachable;
+    /// <summary>Stable across runs (the Bluetooth address), unlike <see cref="Name"/>, which lights can share.</summary>
+    public string Id { get; }
+
+    /// <summary>Whether the last read or write got through; null before the first attempt.</summary>
+    public bool? Reachable
+    {
+        get;
+        private set
+        {
+            if (field == value)
+                return;
+            field = value;
+            ReachableChanged?.Invoke();
+        }
+    }
+
+    /// <summary>Raised on the UI thread when <see cref="Reachable"/> changes.</summary>
+    public event Action? ReachableChanged;
 
     HueLight(string name, BluetoothLEDevice device, GattSession session, Dictionary<Guid, GattCharacteristic> chars)
     {
         Name = name;
+        Id = device.BluetoothAddress.ToString("X12");
         this.device = device;
         this.session = session;
         this.chars = chars;
@@ -100,12 +123,14 @@ public sealed class HueLight : IDisposable
         {
             var power = await chars[PowerChar].ReadValueAsync(BluetoothCacheMode.Uncached);
             var brightness = await chars[BrightnessChar].ReadValueAsync(BluetoothCacheMode.Uncached);
-            if (power.Status != GattCommunicationStatus.Success || brightness.Status != GattCommunicationStatus.Success)
+            Reachable = power.Status == GattCommunicationStatus.Success && brightness.Status == GattCommunicationStatus.Success;
+            if (Reachable == false)
                 return null;
             return State = new LightState(power.Value.ToArray()[0] == 1, brightness.Value.ToArray()[0]);
         }
         catch (Exception e) when (e is COMException or ObjectDisposedException)
         {
+            Reachable = false;
             return null;
         }
     }
@@ -115,6 +140,19 @@ public sealed class HueLight : IDisposable
         if (State != null)
             State = State with { On = on };
         Send(PowerChar, [(byte)(on ? 1 : 0)]);
+    }
+
+    /// <summary>Blinks the light twice so it can be told apart from others with the same name.</summary>
+    public async Task BlinkAsync()
+    {
+        var wasOn = State?.On ?? true;
+        for (var i = 0; i < 2; i++)
+        {
+            SetPower(!wasOn);
+            await Task.Delay(500);
+            SetPower(wasOn);
+            await Task.Delay(500);
+        }
     }
 
     /// <param name="brightness">1–254</param>
@@ -132,15 +170,35 @@ public sealed class HueLight : IDisposable
         Send(TemperatureChar, BitConverter.GetBytes(mired));
     }
 
-    /// <param name="hue">0–360°, fully saturated</param>
-    public void SetHue(double hue)
+    public void SetRgb(Color color)
     {
-        Tint = ColorMath.HueToColor(hue);
-        var (x, y) = ColorMath.HueToXy(hue);
+        Tint = color;
+        var (x, y) = ColorMath.ColorToXy(color);
         var bytes = new byte[4];
         BitConverter.TryWriteBytes(bytes.AsSpan(0, 2), (ushort)(x * 0xFFFF));
         BitConverter.TryWriteBytes(bytes.AsSpan(2, 2), (ushort)(y * 0xFFFF));
         Send(ColorChar, bytes);
+    }
+
+    /// <summary>Turns the light on and sets brightness and color, in a single write when the light supports it.</summary>
+    public void SetOnBrightnessColor(byte brightness, Color color)
+    {
+        if (!chars.ContainsKey(CombinedChar))
+        {
+            SetRgb(color);
+            SetBrightness(brightness);
+            return;
+        }
+
+        if (State != null)
+            State = State with { On = true, Brightness = brightness };
+        Tint = color;
+        var (x, y) = ColorMath.ColorToXy(color);
+        // On, brightness, xy, and a 100 ms transition (in 100 ms units) instead of the light's slower default fade.
+        byte[] bytes = [0x01, 0x01, 0x01, 0x02, 0x01, brightness, 0x04, 0x04, 0, 0, 0, 0, 0x05, 0x02, 0x01, 0x00];
+        BitConverter.TryWriteBytes(bytes.AsSpan(8, 2), (ushort)(x * 0xFFFF));
+        BitConverter.TryWriteBytes(bytes.AsSpan(10, 2), (ushort)(y * 0xFFFF));
+        Send(CombinedChar, bytes);
     }
 
     // Sliders fire far faster than BLE writes complete, so only the latest value per characteristic is kept.
@@ -150,6 +208,8 @@ public sealed class HueLight : IDisposable
             return;
         if (!writing.Add(id))
         {
+            if (pending.ContainsKey(id))
+                Stats.Dropped++;
             pending[id] = value;
             return;
         }
@@ -158,11 +218,13 @@ public sealed class HueLight : IDisposable
         {
             do
             {
+                var started = Stopwatch.GetTimestamp();
                 var status = await characteristic.WriteValueAsync(value.AsBuffer());
-                if (status != GattCommunicationStatus.Success)
+                Stats.Add(Stopwatch.GetElapsedTime(started));
+                Reachable = status == GattCommunicationStatus.Success;
+                if (Reachable == false)
                 {
                     pending.Remove(id);
-                    Unreachable?.Invoke(this);
                     return;
                 }
             } while (pending.Remove(id, out value!));
@@ -170,7 +232,7 @@ public sealed class HueLight : IDisposable
         catch (Exception e) when (e is COMException or ObjectDisposedException)
         {
             pending.Remove(id);
-            Unreachable?.Invoke(this);
+            Reachable = false;
         }
         finally
         {
@@ -178,9 +240,70 @@ public sealed class HueLight : IDisposable
         }
     }
 
+    /// <summary>
+    /// Asks Windows for a short connection interval, which makes writes much faster at some radio power cost.
+    /// The request holds until <see cref="ReleaseFastConnection"/>.
+    /// </summary>
+    public void RequestFastConnection()
+    {
+        fastConnection?.Dispose();
+        fastConnection = device.RequestPreferredConnectionParameters(BluetoothLEPreferredConnectionParameters.ThroughputOptimized);
+    }
+
+    /// <summary>The fast-connection request's status and the connection interval Windows actually negotiated.</summary>
+    public string DescribeConnection()
+    {
+        var request = fastConnection?.Status.ToString() ?? "not requested";
+        try
+        {
+            // The interval is in units of 1.25 ms.
+            return $"fast: {request} · interval {device.GetConnectionParameters().ConnectionInterval * 1.25:0.#} ms";
+        }
+        catch (COMException)
+        {
+            return $"fast: {request} · interval unknown";
+        }
+    }
+
+    public void ReleaseFastConnection()
+    {
+        fastConnection?.Dispose();
+        fastConnection = null;
+    }
+
     public void Dispose()
     {
+        fastConnection?.Dispose();
         session.Dispose();
         device.Dispose();
+    }
+}
+
+/// <summary>Bluetooth write timings, collected until the next <see cref="Take"/>.</summary>
+public sealed class WriteStats
+{
+    int writes;
+    TimeSpan total, max;
+    long since = Stopwatch.GetTimestamp();
+
+    /// <summary>Values replaced by a newer one before they could be sent.</summary>
+    public int Dropped { get; set; }
+
+    public void Add(TimeSpan elapsed)
+    {
+        writes++;
+        total += elapsed;
+        max = elapsed > max ? elapsed : max;
+    }
+
+    /// <summary>Summarizes and resets.</summary>
+    public string Take()
+    {
+        var seconds = Stopwatch.GetElapsedTime(since).TotalSeconds;
+        var summary = writes == 0
+            ? "no writes"
+            : $"{writes / seconds:0.#} writes/s · avg {total.TotalMilliseconds / writes:0} ms · max {max.TotalMilliseconds:0} ms · {Dropped / seconds:0.#} dropped/s";
+        (writes, total, max, Dropped, since) = (0, TimeSpan.Zero, TimeSpan.Zero, 0, Stopwatch.GetTimestamp());
+        return summary;
     }
 }

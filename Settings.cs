@@ -1,22 +1,32 @@
 namespace PhilipsBT;
 
-/// <summary>On/off settings, each stored as an empty file in %LocalAppData%\PhilipsBT that exists when the setting is on.</summary>
+/// <summary>Settings stored in %LocalAppData%\PhilipsBT as one small file per setting, holding its value.</summary>
 static class Settings
 {
     static readonly string Dir = Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "PhilipsBT");
 
-    public static bool Get(string name) => File.Exists(Path.Combine(Dir, name));
-
-    public static void Set(string name, bool on)
+    public static string? Read(string name)
     {
         var path = Path.Combine(Dir, name);
-        if (on)
-        {
-            Directory.CreateDirectory(Dir);
-            File.Create(path).Dispose();
-        }
-        else
-            File.Delete(path);
+        return File.Exists(path) ? File.ReadAllText(path) : null;
     }
+
+    /// <param name="value">null removes the setting.</param>
+    public static void Write(string name, string? value)
+    {
+        var path = Path.Combine(Dir, name);
+        if (value == null)
+        {
+            File.Delete(path);
+            return;
+        }
+        Directory.CreateDirectory(Dir);
+        File.WriteAllText(path, value);
+    }
+
+    /// <summary>An on/off setting is on when its file exists.</summary>
+    public static bool Get(string name) => Read(name) != null;
+
+    public static void Set(string name, bool on) => Write(name, on ? "" : null);
 }

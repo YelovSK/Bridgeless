@@ -1,7 +1,9 @@
 using System.Runtime.InteropServices;
 using Avalonia;
 using Avalonia.Controls;
+using Avalonia.Controls.Primitives;
 using Avalonia.Interactivity;
+using Avalonia.Layout;
 
 namespace PhilipsBT;
 
@@ -9,6 +11,7 @@ public partial class FlyoutWindow : Window
 {
     const int ScreenGap = 12;
     const string SyncSetting = "sync-enabled";
+    readonly ScreenSync screenSync;
     List<HueLight> lights = [];
     DateTime hiddenAt;
 
@@ -19,6 +22,17 @@ public partial class FlyoutWindow : Window
         InitializeComponent();
         Sync.IsChecked = Settings.Get(SyncSetting);
         Sync.IsCheckedChanged += OnSyncChanged;
+        screenSync = new ScreenSync(() => lights);
+        ScreenSyncSwitch.IsCheckedChanged += (_, _) =>
+        {
+            screenSync.IsRunning = ScreenSyncSwitch.IsChecked == true;
+            Cards.IsEnabled = !screenSync.IsRunning;
+            ScreenSyncOptions.IsVisible = screenSync.IsRunning;
+            ScreenSyncStats.Text = "Measuring…";
+        };
+        ScreenSyncBrightness.Value = screenSync.BrightnessPercent;
+        ScreenSyncBrightness.ValueChanged += (_, e) => screenSync.BrightnessPercent = (int)e.NewValue;
+        screenSync.Measured += stats => ScreenSyncStats.Text = stats;
         Deactivated += (_, _) =>
         {
             Hide();
@@ -37,6 +51,8 @@ public partial class FlyoutWindow : Window
 
         lights = await HueLight.FindPairedAsync();
         SyncRow.IsVisible = lights.Count > 1;
+        ScreenSyncRow.IsVisible = lights.Count > 0;
+        BuildZoneRows();
 
         if (lights.Count == 0)
             Status.Text = "No paired Hue lights found. Make the light discoverable in the Hue app, pair it in Windows Bluetooth settings, then rescan from the tray menu.";
@@ -44,6 +60,28 @@ public partial class FlyoutWindow : Window
             Status.IsVisible = false;
 
         await RebuildCardsAsync();
+    }
+
+    /// <summary>One row per light to pick which part of the screen it follows, numbered like the stats readout.</summary>
+    void BuildZoneRows()
+    {
+        Zones.Children.Clear();
+        for (var i = 0; i < lights.Count; i++)
+        {
+            var light = lights[i];
+            var zone = new TabStrip { ItemsSource = Enum.GetValues<ScreenZone>(), SelectedItem = screenSync.GetZone(light) };
+            zone.SelectionChanged += (_, _) => screenSync.SetZone(light, (ScreenZone)zone.SelectedItem!);
+            var identify = new Button { Content = "Identify", Margin = new Thickness(0, 0, 8, 0), VerticalAlignment = VerticalAlignment.Center };
+            identify.Click += async (_, _) => await screenSync.IdentifyAsync(light);
+            DockPanel.SetDock(zone, Dock.Right);
+            DockPanel.SetDock(identify, Dock.Right);
+
+            var row = new DockPanel();
+            row.Children.Add(zone);
+            row.Children.Add(identify);
+            row.Children.Add(new TextBlock { Text = $"Light {i + 1}", VerticalAlignment = VerticalAlignment.Center, Opacity = 0.7 });
+            Zones.Children.Add(row);
+        }
     }
 
     async Task RebuildCardsAsync()

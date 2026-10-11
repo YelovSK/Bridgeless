@@ -35,14 +35,14 @@ public partial class LightCard : UserControl
     {
         base.OnAttachedToVisualTree(e);
         foreach (var light in lights)
-            light.Unreachable += OnUnreachable;
+            light.ReachableChanged += ShowReachability;
     }
 
     protected override void OnDetachedFromVisualTree(VisualTreeAttachmentEventArgs e)
     {
         base.OnDetachedFromVisualTree(e);
         foreach (var light in lights)
-            light.Unreachable -= OnUnreachable;
+            light.ReachableChanged -= ShowReachability;
     }
 
     public async Task RefreshAsync()
@@ -50,10 +50,7 @@ public partial class LightCard : UserControl
         if (lights.Any(l => l.State == null))
             Status.Text = "Connecting…";
         var states = await Task.WhenAll(lights.Select(l => l.ReadStateAsync()));
-        var unreachable = states.Count(s => s == null);
-        Status.Text = unreachable == 0 ? ""
-            : lights.Count == 1 ? "Unreachable"
-            : $"{unreachable} of {lights.Count} unreachable";
+        ShowReachability();
         var state = states.FirstOrDefault(s => s != null);
         Power.IsEnabled = Controls.IsEnabled = state != null;
         if (state == null)
@@ -70,8 +67,13 @@ public partial class LightCard : UserControl
         Brightness.Value = state.Brightness;
     }
 
-    void OnUnreachable(HueLight light) =>
-        Status.Text = lights.Count == 1 ? "Unreachable" : $"{light.Name} unreachable";
+    void ShowReachability()
+    {
+        var unreachable = lights.Count(l => l.Reachable == false);
+        Status.Text = unreachable == 0 ? ""
+            : lights.Count == 1 ? "Unreachable"
+            : $"{unreachable} of {lights.Count} unreachable";
+    }
 
     void OnPowerChanged(object? sender, RoutedEventArgs e)
     {
@@ -124,7 +126,8 @@ public partial class LightCard : UserControl
     {
         if (syncing)
             return;
+        var color = ColorMath.HueToColor(Hue.Value);
         foreach (var light in lights)
-            light.SetHue(Hue.Value);
+            light.SetRgb(color);
     }
 }
