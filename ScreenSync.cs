@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Runtime.InteropServices;
 using Avalonia.Media;
 using ScreenCapture.NET;
 
@@ -15,7 +16,9 @@ sealed class ScreenSync
     readonly Dictionary<string, ScreenZone> zones = [];
     HueLight? identifying;
     const string InstantSetting = "screen-instant";
-    PeriodicTimer? timer;
+    // Short, because the bars set the actual pace: a tick only captures when some bar can take a new color, so this
+    // bounds how stale the color is when it's sent.
+    static readonly TimeSpan Interval = TimeSpan.FromMilliseconds(5);
     readonly Func<IReadOnlyList<HueLight>> getLights;
     CancellationTokenSource? running;
     long lastReport = Stopwatch.GetTimestamp();
@@ -63,11 +66,17 @@ sealed class ScreenSync
         var downscale = Math.Max(0, (int)Math.Round(Math.Log2(display.Width / 64.0)));
         var screen = capture.RegisterCaptureZone(0, 0, display.Width, display.Height, downscale);
 
-        using var timer = this.timer = new PeriodicTimer(Interval);
+        using var timer = new PeriodicTimer(Interval);
+        // Windows timers tick every ~15.6 ms unless a process asks for finer resolution.
+        timeBeginPeriod(1);
         try
         {
             while (await timer.WaitForNextTickAsync(token))
             {
+                Report();
+                if (!getLights().Any(IsReady))
+                    continue;
+
                 var averages = await Task.Run(() =>
                 {
                     var started = Stopwatch.GetTimestamp();
@@ -94,39 +103,37 @@ sealed class ScreenSync
         }
         finally
         {
-            if (this.timer == timer)
-                this.timer = null;
+            timeEndPeriod(1);
         }
     }
 
+    bool IsReady(HueLight light) => !light.IsBusy && light != identifying;
+
     void Apply((Color Color, byte Brightness)[] averages)
     {
-        var lights = getLights();
-        if (lights.Count == 0)
-            return;
-
-        foreach (var light in lights)
+        foreach (var light in getLights())
         {
-            if (light == identifying)
+            if (!IsReady(light))
                 continue;
             var (color, screenBrightness) = averages[(int)GetZone(light)];
             var brightness = (byte)Math.Max(1, screenBrightness * BrightnessPercent / 100);
             if (IsNoticeableChange(light, brightness, color))
                 light.SetOnBrightnessColor(brightness, color, fade: !Instant);
         }
-
-        if (Stopwatch.GetElapsedTime(lastReport) >= TimeSpan.FromSeconds(1))
-        {
-            var lines = lights.Select((l, i) => $"Light {i + 1}: {l.Stats.Take()}\n    {l.DescribeConnection()}").Prepend($"Capture: avg {captureTotal.TotalMilliseconds / captures:0.0} ms");
-            Measured?.Invoke(string.Join("\n", lines));
-            (lastReport, captureTotal, captures) = (Stopwatch.GetTimestamp(), TimeSpan.Zero, 0);
-        }
     }
 
-    /// <summary>
-    /// Instant: colors switch without fading and update more often, since writes take ~25 ms. Otherwise the light's
-    /// own 100 ms fade smooths the steps between updates.
-    /// </summary>
+    void Report()
+    {
+        var elapsed = Stopwatch.GetElapsedTime(lastReport);
+        if (elapsed < TimeSpan.FromSeconds(1))
+            return;
+        var capture = captures == 0 ? "no captures" : $"{captures / elapsed.TotalSeconds:0}/s · avg {captureTotal.TotalMilliseconds / captures:0.0} ms";
+        var lines = getLights().Select((l, i) => $"Light {i + 1}: {l.Stats.Take()}\n    {l.DescribeConnection()}").Prepend($"Capture: {capture}");
+        Measured?.Invoke(string.Join("\n", lines));
+        (lastReport, captureTotal, captures) = (Stopwatch.GetTimestamp(), TimeSpan.Zero, 0);
+    }
+
+    /// <summary>Instant: colors switch without fading. Otherwise the light's own 100 ms fade smooths the steps.</summary>
     public bool Instant
     {
         get;
@@ -134,11 +141,8 @@ sealed class ScreenSync
         {
             field = value;
             Settings.Set(InstantSetting, value);
-            timer?.Period = Interval;
         }
     } = Settings.Get(InstantSetting);
-
-    TimeSpan Interval => TimeSpan.FromMilliseconds(Instant ? 33 : 50);
 
     const string BrightnessSetting = "screen-brightness";
 
@@ -219,4 +223,7 @@ sealed class ScreenSync
         byte Boost(double c) => (byte)Math.Clamp(gray + (c - gray) * 1.6, 0, 255);
         return (Color.FromRgb(Boost(r), Boost(g), Boost(b)), brightness);
     }
+
+    [DllImport("winmm.dll")] static extern uint timeBeginPeriod(uint milliseconds);
+    [DllImport("winmm.dll")] static extern uint timeEndPeriod(uint milliseconds);
 }

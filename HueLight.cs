@@ -32,6 +32,9 @@ public sealed class HueLight : IDisposable
 
     public WriteStats Stats { get; } = new();
 
+    /// <summary>Whether a write is still waiting for the light's confirmation.</summary>
+    public bool IsBusy => writing.Count > 0;
+
     /// <summary>Raised on the UI thread whenever any light's <see cref="State"/> or <see cref="Tint"/> changes.</summary>
     public static event Action? AnyChanged;
 
