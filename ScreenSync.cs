@@ -6,7 +6,7 @@ namespace PhilipsBT;
 
 /// <summary>
 /// Periodically shrinks the primary screen to a few pixels and sets each light to the average color of its
-/// vertical slice of the screen (first light = leftmost slice).
+/// vertical slice of the screen (last light found = leftmost slice).
 /// </summary>
 sealed class ScreenSync
 {
@@ -36,8 +36,10 @@ sealed class ScreenSync
         for (var i = 0; i < lights.Count; i++)
         {
             var (color, brightness) = Average(pixels, Width * i / lights.Count, Width * (i + 1) / lights.Count);
-            lights[i].SetRgb(color);
-            lights[i].SetBrightness(brightness);
+            // Reversed to match this desk's layout; a per-light position setting would be the real fix.
+            var light = lights[lights.Count - 1 - i];
+            light.SetRgb(color);
+            light.SetBrightness(brightness);
         }
     }
 
