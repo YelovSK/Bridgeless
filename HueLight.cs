@@ -21,6 +21,7 @@ public sealed class HueLight : IDisposable
 
     readonly BluetoothLEDevice device;
     readonly GattSession session;
+    BluetoothLEPreferredConnectionParametersRequest? fastConnection;
     readonly Dictionary<Guid, GattCharacteristic> chars;
     readonly Dictionary<Guid, byte[]> pending = [];
     readonly HashSet<Guid> writing = [];
@@ -184,8 +185,26 @@ public sealed class HueLight : IDisposable
         }
     }
 
+    /// <summary>
+    /// Asks Windows for a short connection interval, which makes writes much faster at some radio power cost.
+    /// Returns the request's status; the request holds until <see cref="ReleaseFastConnection"/>.
+    /// </summary>
+    public string RequestFastConnection()
+    {
+        fastConnection?.Dispose();
+        fastConnection = device.RequestPreferredConnectionParameters(BluetoothLEPreferredConnectionParameters.ThroughputOptimized);
+        return fastConnection.Status.ToString();
+    }
+
+    public void ReleaseFastConnection()
+    {
+        fastConnection?.Dispose();
+        fastConnection = null;
+    }
+
     public void Dispose()
     {
+        fastConnection?.Dispose();
         session.Dispose();
         device.Dispose();
     }
