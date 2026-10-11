@@ -33,8 +33,9 @@ public partial class App : Application
         menu.Items.Add(startup);
         menu.Items.Add(exit);
 
-        var tray = new TrayIcon { Icon = CreateIcon(), ToolTipText = "Hue lights", Menu = menu };
+        var tray = new TrayIcon { Icon = CreateIcon(flyout.Lights), ToolTipText = "Hue lights", Menu = menu };
         tray.Clicked += (_, _) => flyout.Toggle();
+        HueLight.AnyChanged += () => tray.Icon = CreateIcon(flyout.Lights);
         TrayIcon.SetIcons(this, [tray]);
 
         _ = flyout.RescanAsync();
@@ -61,11 +62,31 @@ public partial class App : Application
         }
     }
 
-    static WindowIcon CreateIcon()
+    /// <summary>A circle in the lights' current color, split into one vertical slice per light.</summary>
+    static WindowIcon CreateIcon(IReadOnlyList<HueLight> lights)
     {
         var bitmap = new RenderTargetBitmap(new PixelSize(32, 32));
+        var circle = new Rect(4, 4, 24, 24);
         using (var context = bitmap.CreateDrawingContext())
-            context.DrawEllipse(Brushes.Gold, null, new Rect(4, 4, 24, 24));
+        {
+            if (lights.Count == 0)
+                context.DrawEllipse(Brushes.Gold, null, circle);
+
+            for (var i = 0; i < lights.Count; i++)
+            {
+                var light = lights[i];
+                var sliceWidth = circle.Width / lights.Count;
+                using var clip = context.PushClip(new Rect(circle.X + sliceWidth * i, 0, sliceWidth, 32));
+                if (light.State?.On == false)
+                {
+                    context.DrawEllipse(null, new Pen(Brushes.Gray, 2), circle.Deflate(1));
+                    continue;
+                }
+                // Brightness only dims the circle partway, so a light at minimum still reads as on.
+                var level = (light.State?.Brightness ?? 254) / 254.0;
+                context.DrawEllipse(new SolidColorBrush(light.Tint ?? Colors.Gold, 0.35 + 0.65 * level), null, circle);
+            }
+        }
         return new WindowIcon(bitmap);
     }
 }

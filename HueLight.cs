@@ -1,5 +1,6 @@
 using System.Runtime.InteropServices;
 using System.Runtime.InteropServices.WindowsRuntime;
+using Avalonia.Media;
 using Windows.Devices.Bluetooth;
 using Windows.Devices.Bluetooth.GenericAttributeProfile;
 using Windows.Devices.Enumeration;
@@ -25,8 +26,22 @@ public sealed class HueLight : IDisposable
 
     public string Name { get; }
 
+    /// <summary>Raised on the UI thread whenever any light's <see cref="State"/> or <see cref="Tint"/> changes.</summary>
+    public static event Action? AnyChanged;
+
     /// <summary>Last state read from or sent to the light; null until the first successful read.</summary>
-    public LightState? State { get; private set; }
+    public LightState? State
+    {
+        get;
+        private set { field = value; AnyChanged?.Invoke(); }
+    }
+
+    /// <summary>Approximate color last sent to the light; null until this app sets one.</summary>
+    public Color? Tint
+    {
+        get;
+        private set { field = value; AnyChanged?.Invoke(); }
+    }
 
     /// <summary>Raised on the UI thread when a write doesn't reach the light.</summary>
     public event Action<HueLight>? Unreachable;
@@ -112,12 +127,16 @@ public sealed class HueLight : IDisposable
 
     public void SetTemperature(int kelvin)
     {
+        Tint = ColorMath.KelvinToColor(kelvin);
         var mired = (ushort)(1_000_000 / kelvin);
         Send(TemperatureChar, BitConverter.GetBytes(mired));
     }
 
-    public void SetColor(double x, double y)
+    /// <param name="hue">0–360°, fully saturated</param>
+    public void SetHue(double hue)
     {
+        Tint = ColorMath.HueToColor(hue);
+        var (x, y) = ColorMath.HueToXy(hue);
         var bytes = new byte[4];
         BitConverter.TryWriteBytes(bytes.AsSpan(0, 2), (ushort)(x * 0xFFFF));
         BitConverter.TryWriteBytes(bytes.AsSpan(2, 2), (ushort)(y * 0xFFFF));

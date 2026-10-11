@@ -12,6 +12,8 @@ public partial class FlyoutWindow : Window
     List<HueLight> lights = [];
     DateTime hiddenAt;
 
+    public IReadOnlyList<HueLight> Lights => lights;
+
     public FlyoutWindow()
     {
         InitializeComponent();
