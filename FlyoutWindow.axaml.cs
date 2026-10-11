@@ -9,6 +9,7 @@ public partial class FlyoutWindow : Window
 {
     const int ScreenGap = 12;
     const string SyncSetting = "sync-enabled";
+    readonly ScreenSync screenSync;
     List<HueLight> lights = [];
     DateTime hiddenAt;
 
@@ -19,6 +20,12 @@ public partial class FlyoutWindow : Window
         InitializeComponent();
         Sync.IsChecked = Settings.Get(SyncSetting);
         Sync.IsCheckedChanged += OnSyncChanged;
+        screenSync = new ScreenSync(() => lights);
+        ScreenSyncSwitch.IsCheckedChanged += (_, _) =>
+        {
+            screenSync.IsRunning = ScreenSyncSwitch.IsChecked == true;
+            Cards.IsEnabled = !screenSync.IsRunning;
+        };
         Deactivated += (_, _) =>
         {
             Hide();
@@ -37,6 +44,7 @@ public partial class FlyoutWindow : Window
 
         lights = await HueLight.FindPairedAsync();
         SyncRow.IsVisible = lights.Count > 1;
+        ScreenSyncRow.IsVisible = lights.Count > 0;
 
         if (lights.Count == 0)
             Status.Text = "No paired Hue lights found. Make the light discoverable in the Hue app, pair it in Windows Bluetooth settings, then rescan from the tray menu.";

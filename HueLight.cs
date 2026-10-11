@@ -132,11 +132,10 @@ public sealed class HueLight : IDisposable
         Send(TemperatureChar, BitConverter.GetBytes(mired));
     }
 
-    /// <param name="hue">0–360°, fully saturated</param>
-    public void SetHue(double hue)
+    public void SetRgb(Color color)
     {
-        Tint = ColorMath.HueToColor(hue);
-        var (x, y) = ColorMath.HueToXy(hue);
+        Tint = color;
+        var (x, y) = ColorMath.ColorToXy(color);
         var bytes = new byte[4];
         BitConverter.TryWriteBytes(bytes.AsSpan(0, 2), (ushort)(x * 0xFFFF));
         BitConverter.TryWriteBytes(bytes.AsSpan(2, 2), (ushort)(y * 0xFFFF));

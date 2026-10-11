@@ -124,7 +124,8 @@ public partial class LightCard : UserControl
     {
         if (syncing)
             return;
+        var color = ColorMath.HueToColor(Hue.Value);
         foreach (var light in lights)
-            light.SetHue(Hue.Value);
+            light.SetRgb(color);
     }
 }

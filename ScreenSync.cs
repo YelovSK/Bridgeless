@@ -1,0 +1,119 @@
+using System.Runtime.InteropServices;
+using Avalonia.Media;
+using Avalonia.Threading;
+
+namespace PhilipsBT;
+
+/// <summary>
+/// Periodically shrinks the primary screen to a few pixels and sets each light to the average color of its
+/// vertical slice of the screen (first light = leftmost slice).
+/// </summary>
+sealed class ScreenSync
+{
+    const int Width = 32, Height = 18;
+    readonly DispatcherTimer timer = new() { Interval = TimeSpan.FromMilliseconds(200) };
+    readonly Func<IReadOnlyList<HueLight>> getLights;
+
+    public ScreenSync(Func<IReadOnlyList<HueLight>> getLights)
+    {
+        this.getLights = getLights;
+        timer.Tick += (_, _) => Tick();
+    }
+
+    public bool IsRunning
+    {
+        get => timer.IsEnabled;
+        set => timer.IsEnabled = value;
+    }
+
+    void Tick()
+    {
+        var lights = getLights();
+        if (lights.Count == 0)
+            return;
+
+        var pixels = Capture();
+        for (var i = 0; i < lights.Count; i++)
+        {
+            var (color, brightness) = Average(pixels, Width * i / lights.Count, Width * (i + 1) / lights.Count);
+            lights[i].SetRgb(color);
+            lights[i].SetBrightness(brightness);
+        }
+    }
+
+    /// <returns>Average color of columns [x0, x1), and a brightness (1–254) from how bright that area is.</returns>
+    static (Color Color, byte Brightness) Average(byte[] bgra, int x0, int x1)
+    {
+        double r = 0, g = 0, b = 0, level = 0;
+        int lit = 0, total = 0;
+        for (var y = 0; y < Height; y++)
+        for (var x = x0; x < x1; x++)
+        {
+            var i = (y * Width + x) * 4;
+            var max = Math.Max(bgra[i + 2], Math.Max(bgra[i + 1], bgra[i]));
+            level += max;
+            total++;
+            // Near-black pixels (letterboxing, dark UI) would drag every color toward grey.
+            if (max < 16)
+                continue;
+            b += bgra[i];
+            g += bgra[i + 1];
+            r += bgra[i + 2];
+            lit++;
+        }
+
+        var brightness = (byte)Math.Clamp(level / total / 255 * 254, 1, 254);
+        if (lit == 0)
+            return (Colors.White, brightness);
+
+        // A raw screen average comes out muddy, so push it away from grey.
+        (r, g, b) = (r / lit, g / lit, b / lit);
+        var gray = (r + g + b) / 3;
+        byte Boost(double c) => (byte)Math.Clamp(gray + (c - gray) * 1.6, 0, 255);
+        return (Color.FromRgb(Boost(r), Boost(g), Boost(b)), brightness);
+    }
+
+    static unsafe byte[] Capture()
+    {
+        var pixels = new byte[Width * Height * 4];
+        var screen = GetDC(0);
+        var memory = CreateCompatibleDC(screen);
+        var bitmap = CreateCompatibleBitmap(screen, Width, Height);
+        var previous = SelectObject(memory, bitmap);
+        SetStretchBltMode(memory, HALFTONE);
+        StretchBlt(memory, 0, 0, Width, Height, screen, 0, 0, GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN), SRCCOPY);
+        SelectObject(memory, previous);
+
+        // Negative height = top-down rows.
+        var header = new BitmapInfoHeader { Size = sizeof(BitmapInfoHeader), Width = Width, Height = -Height, Planes = 1, BitCount = 32 };
+        fixed (byte* p = pixels)
+            GetDIBits(memory, bitmap, 0, Height, p, &header, 0);
+
+        DeleteObject(bitmap);
+        DeleteDC(memory);
+        ReleaseDC(0, screen);
+        return pixels;
+    }
+
+    const int SM_CXSCREEN = 0, SM_CYSCREEN = 1, HALFTONE = 4, SRCCOPY = 0x00CC0020;
+
+    [StructLayout(LayoutKind.Sequential)]
+    struct BitmapInfoHeader
+    {
+        public int Size, Width, Height;
+        public short Planes, BitCount;
+        public int Compression, SizeImage, XPelsPerMeter, YPelsPerMeter, ClrUsed, ClrImportant;
+    }
+
+    [DllImport("user32.dll")] static extern nint GetDC(nint hwnd);
+    [DllImport("user32.dll")] static extern int ReleaseDC(nint hwnd, nint hdc);
+    [DllImport("user32.dll")] static extern int GetSystemMetrics(int index);
+    [DllImport("gdi32.dll")] static extern nint CreateCompatibleDC(nint hdc);
+    [DllImport("gdi32.dll")] static extern nint CreateCompatibleBitmap(nint hdc, int width, int height);
+    [DllImport("gdi32.dll")] static extern nint SelectObject(nint hdc, nint obj);
+    [DllImport("gdi32.dll")] static extern int SetStretchBltMode(nint hdc, int mode);
+    [DllImport("gdi32.dll")] static extern bool StretchBlt(nint dest, int x, int y, int w, int h, nint src, int sx, int sy, int sw, int sh, int rop);
+    [DllImport("gdi32.dll")] static extern unsafe int GetDIBits(nint hdc, nint bitmap, int start, int lines, byte* bits, BitmapInfoHeader* info, int usage);
+    [DllImport("gdi32.dll")] static extern bool DeleteObject(nint obj);
+    [DllImport("gdi32.dll")] static extern bool DeleteDC(nint hdc);
+}
