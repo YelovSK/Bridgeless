@@ -4,12 +4,16 @@ using Avalonia.Media;
 
 namespace PhilipsBT;
 
+public enum ScreenZone { Left, Whole, Right }
+
 /// <summary>
 /// Repeatedly shrinks the primary screen to a few pixels and sets each light to the average color of its
-/// vertical slice of the screen (last light found = leftmost slice).
+/// zone of the screen.
 /// </summary>
 sealed class ScreenSync
 {
+    readonly Dictionary<string, ScreenZone> zones = [];
+    HueLight? identifying;
     const int Width = 64, Height = 36;
     static readonly TimeSpan Interval = TimeSpan.FromMilliseconds(50);
     readonly Func<IReadOnlyList<HueLight>> getLights;
@@ -79,14 +83,19 @@ sealed class ScreenSync
         if (lights.Count == 0)
             return;
 
-        for (var i = 0; i < lights.Count; i++)
+        foreach (var light in lights)
         {
-            var (color, brightness) = Average(pixels, Width * i / lights.Count, Width * (i + 1) / lights.Count);
-            // Reversed to match this desk's layout; a per-light position setting would be the real fix.
-            var light = lights[lights.Count - 1 - i];
-            if (!IsNoticeableChange(light, brightness, color))
+            if (light == identifying)
                 continue;
-            light.SetOnBrightnessColor(brightness, color);
+            var (x0, x1) = GetZone(light) switch
+            {
+                ScreenZone.Left => (0, Width / 2),
+                ScreenZone.Right => (Width / 2, Width),
+                _ => (0, Width),
+            };
+            var (color, brightness) = Average(pixels, x0, x1);
+            if (IsNoticeableChange(light, brightness, color))
+                light.SetOnBrightnessColor(brightness, color);
         }
 
         if (Stopwatch.GetElapsedTime(lastReport) >= TimeSpan.FromSeconds(1))
@@ -95,6 +104,29 @@ sealed class ScreenSync
             Measured?.Invoke(string.Join("\n", lines));
             (lastReport, captureTotal, captures) = (Stopwatch.GetTimestamp(), TimeSpan.Zero, 0);
         }
+    }
+
+    public ScreenZone GetZone(HueLight light)
+    {
+        if (!zones.TryGetValue(light.Id, out var zone))
+            zones[light.Id] = zone = Enum.TryParse<ScreenZone>(Settings.Read(ZoneSetting(light)), out var saved) ? saved : ScreenZone.Whole;
+        return zone;
+    }
+
+    public void SetZone(HueLight light, ScreenZone zone)
+    {
+        zones[light.Id] = zone;
+        Settings.Write(ZoneSetting(light), zone.ToString());
+    }
+
+    static string ZoneSetting(HueLight light) => $"zone-{light.Id}";
+
+    /// <summary>Blinks the light, holding off screen updates to it meanwhile so they don't hide the blink.</summary>
+    public async Task IdentifyAsync(HueLight light)
+    {
+        identifying = light;
+        await light.BlinkAsync();
+        identifying = null;
     }
 
     /// <summary>

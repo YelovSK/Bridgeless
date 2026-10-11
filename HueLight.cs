@@ -49,12 +49,16 @@ public sealed class HueLight : IDisposable
         private set { field = value; AnyChanged?.Invoke(); }
     }
 
+    /// <summary>Stable across runs (the Bluetooth address), unlike <see cref="Name"/>, which lights can share.</summary>
+    public string Id { get; }
+
     /// <summary>Raised on the UI thread when a write doesn't reach the light.</summary>
     public event Action<HueLight>? Unreachable;
 
     HueLight(string name, BluetoothLEDevice device, GattSession session, Dictionary<Guid, GattCharacteristic> chars)
     {
         Name = name;
+        Id = device.BluetoothAddress.ToString("X12");
         this.device = device;
         this.session = session;
         this.chars = chars;
@@ -121,6 +125,19 @@ public sealed class HueLight : IDisposable
         if (State != null)
             State = State with { On = on };
         Send(PowerChar, [(byte)(on ? 1 : 0)]);
+    }
+
+    /// <summary>Blinks the light twice so it can be told apart from others with the same name.</summary>
+    public async Task BlinkAsync()
+    {
+        var wasOn = State?.On ?? true;
+        for (var i = 0; i < 2; i++)
+        {
+            SetPower(!wasOn);
+            await Task.Delay(500);
+            SetPower(wasOn);
+            await Task.Delay(500);
+        }
     }
 
     /// <param name="brightness">1–254</param>
