@@ -1,0 +1,16 @@
+<Window x:Class="PhilipsBT.FlyoutWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="Hue lights"
+        Width="320"
+        SizeToContent="Height"
+        WindowStyle="None"
+        ResizeMode="NoResize"
+        ShowInTaskbar="False"
+        Topmost="True"
+        Deactivated="OnDeactivated">
+    <StackPanel Margin="16">
+        <TextBlock x:Name="Status" TextWrapping="Wrap" Opacity="0.7" />
+        <StackPanel x:Name="Cards" />
+    </StackPanel>
+</Window>

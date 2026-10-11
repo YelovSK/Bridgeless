@@ -1,0 +1,78 @@
+using System.Runtime.InteropServices;
+using System.Windows;
+using System.Windows.Interop;
+
+namespace PhilipsBT;
+
+public partial class FlyoutWindow : Window
+{
+    const int ScreenGap = 12;
+    List<HueLight> lights = [];
+    DateTime hiddenAt;
+
+    public FlyoutWindow()
+    {
+        InitializeComponent();
+        SourceInitialized += (_, _) => RoundCorners();
+    }
+
+    public async Task RescanAsync()
+    {
+        foreach (var light in lights)
+            light.Dispose();
+        Cards.Children.Clear();
+        Status.Text = "Looking for paired Hue lights…";
+        Status.Visibility = Visibility.Visible;
+
+        lights = await HueLight.FindPairedAsync();
+        foreach (var light in lights)
+            Cards.Children.Add(new LightCard(light));
+
+        if (lights.Count == 0)
+            Status.Text = "No paired Hue lights found. Make the light discoverable in the Hue app, pair it in Windows Bluetooth settings, then rescan from the tray menu.";
+        else
+            Status.Visibility = Visibility.Collapsed;
+
+        if (IsVisible)
+            await RefreshCardsAsync();
+    }
+
+    public void Toggle()
+    {
+        // Clicking the tray icon deactivates the flyout first, so without this the click would just reopen it.
+        if (IsVisible || DateTime.Now - hiddenAt < TimeSpan.FromMilliseconds(300))
+        {
+            Hide();
+            return;
+        }
+
+        Show();
+        UpdateLayout();
+        var area = SystemParameters.WorkArea;
+        Left = area.Right - ActualWidth - ScreenGap;
+        Top = area.Bottom - ActualHeight - ScreenGap;
+        Activate();
+        _ = RefreshCardsAsync();
+    }
+
+    async Task RefreshCardsAsync()
+    {
+        await Task.WhenAll(Cards.Children.OfType<LightCard>().Select(card => card.RefreshAsync()));
+    }
+
+    void OnDeactivated(object? sender, EventArgs e)
+    {
+        Hide();
+        hiddenAt = DateTime.Now;
+    }
+
+    void RoundCorners()
+    {
+        const int DWMWA_WINDOW_CORNER_PREFERENCE = 33, DWMWCP_ROUND = 2;
+        var preference = DWMWCP_ROUND;
+        DwmSetWindowAttribute(new WindowInteropHelper(this).Handle, DWMWA_WINDOW_CORNER_PREFERENCE, ref preference, sizeof(int));
+    }
+
+    [DllImport("dwmapi.dll")]
+    static extern int DwmSetWindowAttribute(IntPtr hwnd, int attribute, ref int value, int size);
+}
