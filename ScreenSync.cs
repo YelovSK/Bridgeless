@@ -1,19 +1,19 @@
 using System.Diagnostics;
 using System.Runtime.InteropServices;
 using Avalonia.Media;
-using Avalonia.Threading;
 
 namespace PhilipsBT;
 
 /// <summary>
-/// Periodically shrinks the primary screen to a few pixels and sets each light to the average color of its
+/// Repeatedly shrinks the primary screen to a few pixels and sets each light to the average color of its
 /// vertical slice of the screen (last light found = leftmost slice).
 /// </summary>
 sealed class ScreenSync
 {
-    const int Width = 32, Height = 18;
-    readonly DispatcherTimer timer = new() { Interval = TimeSpan.FromMilliseconds(200) };
+    const int Width = 64, Height = 36;
+    static readonly TimeSpan Interval = TimeSpan.FromMilliseconds(50);
     readonly Func<IReadOnlyList<HueLight>> getLights;
+    CancellationTokenSource? running;
     long lastReport = Stopwatch.GetTimestamp();
     TimeSpan captureTotal;
     int captures;
@@ -22,36 +22,64 @@ sealed class ScreenSync
     /// <summary>Raised about once a second with capture and per-light write timings.</summary>
     public event Action<string>? Measured;
 
-    public ScreenSync(Func<IReadOnlyList<HueLight>> getLights)
-    {
-        this.getLights = getLights;
-        timer.Tick += (_, _) => Tick();
-    }
+    public ScreenSync(Func<IReadOnlyList<HueLight>> getLights) => this.getLights = getLights;
 
     public bool IsRunning
     {
-        get => timer.IsEnabled;
+        get => running != null;
         set
         {
-            timer.IsEnabled = value;
+            if (value == IsRunning)
+                return;
             foreach (var light in getLights())
                 if (value)
                     fastConnectionStatus = light.RequestFastConnection();
                 else
                     light.ReleaseFastConnection();
+
+            if (value)
+            {
+                running = new CancellationTokenSource();
+                _ = RunAsync(running.Token);
+            }
+            else
+            {
+                running!.Cancel();
+                running = null;
+            }
         }
     }
 
-    void Tick()
+    // Started from the UI thread, so everything except the capture itself runs there, as HueLight requires.
+    async Task RunAsync(CancellationToken token)
+    {
+        using var timer = new PeriodicTimer(Interval);
+        try
+        {
+            while (await timer.WaitForNextTickAsync(token))
+            {
+                var pixels = await Task.Run(() =>
+                {
+                    var started = Stopwatch.GetTimestamp();
+                    var pixels = Capture();
+                    captureTotal += Stopwatch.GetElapsedTime(started);
+                    captures++;
+                    return pixels;
+                }, token);
+                Apply(pixels);
+            }
+        }
+        catch (OperationCanceledException)
+        {
+        }
+    }
+
+    void Apply(byte[] pixels)
     {
         var lights = getLights();
         if (lights.Count == 0)
             return;
 
-        var started = Stopwatch.GetTimestamp();
-        var pixels = Capture();
-        captureTotal += Stopwatch.GetElapsedTime(started);
-        captures++;
         for (var i = 0; i < lights.Count; i++)
         {
             var (color, brightness) = Average(pixels, Width * i / lights.Count, Width * (i + 1) / lights.Count);
@@ -108,7 +136,8 @@ sealed class ScreenSync
         var memory = CreateCompatibleDC(screen);
         var bitmap = CreateCompatibleBitmap(screen, Width, Height);
         var previous = SelectObject(memory, bitmap);
-        SetStretchBltMode(memory, HALFTONE);
+        // Samples pixels instead of blending them, which is several times faster; averaging hides the noise.
+        SetStretchBltMode(memory, COLORONCOLOR);
         StretchBlt(memory, 0, 0, Width, Height, screen, 0, 0, GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN), SRCCOPY);
         SelectObject(memory, previous);
 
@@ -123,7 +152,7 @@ sealed class ScreenSync
         return pixels;
     }
 
-    const int SM_CXSCREEN = 0, SM_CYSCREEN = 1, HALFTONE = 4, SRCCOPY = 0x00CC0020;
+    const int SM_CXSCREEN = 0, SM_CYSCREEN = 1, COLORONCOLOR = 3, SRCCOPY = 0x00CC0020;
 
     [StructLayout(LayoutKind.Sequential)]
     struct BitmapInfoHeader
