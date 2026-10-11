@@ -14,8 +14,12 @@
             <TextBlock Text="Brightness" Margin="0,8,0,0" Opacity="0.7" />
             <Slider x:Name="Brightness" Minimum="1" Maximum="254" ValueChanged="OnBrightnessChanged" />
 
+            <TabStrip x:Name="Mode" Margin="0,4,0,0">
+                <TabStripItem Content="White" />
+                <TabStripItem Content="Color" />
+            </TabStrip>
+
             <StackPanel x:Name="TemperaturePanel">
-                <TextBlock Text="White" Margin="0,4,0,0" Opacity="0.7" />
                 <Slider x:Name="Temperature" Minimum="2000" Maximum="6500" Value="2700" ValueChanged="OnTemperatureChanged" />
                 <Border Height="4" CornerRadius="2" Margin="6,0">
                     <Border.Background>
@@ -29,7 +33,6 @@
             </StackPanel>
 
             <StackPanel x:Name="ColorPanel">
-                <TextBlock Text="Color" Margin="0,8,0,0" Opacity="0.7" />
                 <Slider x:Name="Hue" Minimum="0" Maximum="360" ValueChanged="OnHueChanged" />
                 <Border Height="4" CornerRadius="2" Margin="6,0">
                     <Border.Background>

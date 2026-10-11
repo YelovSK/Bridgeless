@@ -8,7 +8,9 @@ namespace PhilipsBT;
 /// <summary>Controls one light, or several in lockstep.</summary>
 public partial class LightCard : UserControl
 {
+    const string ColorModeSetting = "color-mode";
     readonly IReadOnlyList<HueLight> lights;
+    readonly bool hasTemperature, hasColor;
     // Set while copying state into the controls, so it doesn't echo back as writes. Starts set because Avalonia
     // coerces slider values late (on first show), and nothing should be sent before the real state is known.
     bool syncing = true;
@@ -18,8 +20,12 @@ public partial class LightCard : UserControl
         InitializeComponent();
         this.lights = lights;
         LightName.Text = name;
-        TemperaturePanel.IsVisible = lights.Any(l => l.SupportsTemperature);
-        ColorPanel.IsVisible = lights.Any(l => l.SupportsColor);
+        hasTemperature = lights.Any(l => l.SupportsTemperature);
+        hasColor = lights.Any(l => l.SupportsColor);
+        Mode.IsVisible = hasTemperature && hasColor;
+        Mode.SelectedIndex = hasColor && (!hasTemperature || Settings.Get(ColorModeSetting)) ? 1 : 0;
+        ShowMode();
+        Mode.SelectionChanged += OnModeChanged;
         // Writes stay off until RefreshAsync confirms it, but showing the last known state avoids a blank card.
         if (lights.Select(l => l.State).FirstOrDefault(s => s != null) is { } known)
             Show(known);
@@ -83,19 +89,42 @@ public partial class LightCard : UserControl
             light.SetBrightness((byte)e.NewValue);
     }
 
-    void OnTemperatureChanged(object? sender, RangeBaseValueChangedEventArgs e)
+    bool ColorMode => Mode.SelectedIndex == 1;
+
+    void ShowMode()
+    {
+        TemperaturePanel.IsVisible = hasTemperature && !ColorMode;
+        ColorPanel.IsVisible = ColorMode;
+    }
+
+    void OnModeChanged(object? sender, SelectionChangedEventArgs e)
+    {
+        ShowMode();
+        Settings.Set(ColorModeSetting, ColorMode);
+        // Switching mode should switch the light right away, not on the next slider drag.
+        if (ColorMode)
+            SendColor();
+        else
+            SendTemperature();
+    }
+
+    void OnTemperatureChanged(object? sender, RangeBaseValueChangedEventArgs e) => SendTemperature();
+
+    void OnHueChanged(object? sender, RangeBaseValueChangedEventArgs e) => SendColor();
+
+    void SendTemperature()
     {
         if (syncing)
             return;
         foreach (var light in lights)
-            light.SetTemperature((int)e.NewValue);
+            light.SetTemperature((int)Temperature.Value);
     }
 
-    void OnHueChanged(object? sender, RangeBaseValueChangedEventArgs e)
+    void SendColor()
     {
         if (syncing)
             return;
-        var (x, y) = ColorMath.HueToXy(e.NewValue);
+        var (x, y) = ColorMath.HueToXy(Hue.Value);
         foreach (var light in lights)
             light.SetColor(x, y);
     }

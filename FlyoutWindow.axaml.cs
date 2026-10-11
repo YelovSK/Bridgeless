@@ -8,16 +8,14 @@ namespace PhilipsBT;
 public partial class FlyoutWindow : Window
 {
     const int ScreenGap = 12;
-    // The only setting, so its existence is the whole format.
-    static readonly string SyncSettingPath = Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "PhilipsBT", "sync-enabled");
+    const string SyncSetting = "sync-enabled";
     List<HueLight> lights = [];
     DateTime hiddenAt;
 
     public FlyoutWindow()
     {
         InitializeComponent();
-        Sync.IsChecked = File.Exists(SyncSettingPath);
+        Sync.IsChecked = Settings.Get(SyncSetting);
         Sync.IsCheckedChanged += OnSyncChanged;
         Deactivated += (_, _) =>
         {
@@ -61,13 +59,7 @@ public partial class FlyoutWindow : Window
 
     async void OnSyncChanged(object? sender, RoutedEventArgs e)
     {
-        if (Sync.IsChecked == true)
-        {
-            Directory.CreateDirectory(Path.GetDirectoryName(SyncSettingPath)!);
-            File.Create(SyncSettingPath).Dispose();
-        }
-        else
-            File.Delete(SyncSettingPath);
+        Settings.Set(SyncSetting, Sync.IsChecked == true);
         await RebuildCardsAsync();
     }
 
