@@ -83,10 +83,13 @@ public partial class FlyoutWindow : Window
         Show();
         if (Screens.ScreenFromWindow(this) is { } screen)
         {
+            // The taskbar is on whichever side the work area falls short of the full screen.
             var area = screen.WorkingArea;
             var size = PixelSize.FromSize(Bounds.Size, screen.Scaling);
             var gap = (int)(ScreenGap * screen.Scaling);
-            Position = new PixelPoint(area.Right - size.Width - gap, area.Bottom - size.Height - gap);
+            var x = area.X > screen.Bounds.X ? area.X + gap : area.Right - size.Width - gap;
+            var y = area.Y > screen.Bounds.Y ? area.Y + gap : area.Bottom - size.Height - gap;
+            Position = new PixelPoint(x, y);
         }
         Activate();
         _ = RefreshCardsAsync();
