@@ -84,6 +84,8 @@ sealed class ScreenSync
             var (color, brightness) = Average(pixels, Width * i / lights.Count, Width * (i + 1) / lights.Count);
             // Reversed to match this desk's layout; a per-light position setting would be the real fix.
             var light = lights[lights.Count - 1 - i];
+            if (!IsNoticeableChange(light, brightness, color))
+                continue;
             light.SetOnBrightnessColor(brightness, color);
         }
 
@@ -93,6 +95,18 @@ sealed class ScreenSync
             Measured?.Invoke(string.Join("\n", lines));
             (lastReport, captureTotal, captures) = (Stopwatch.GetTimestamp(), TimeSpan.Zero, 0);
         }
+    }
+
+    /// <summary>
+    /// Compares against what the light was last sent rather than the previous frame, so a slow fade made of tiny
+    /// steps still goes out once it adds up.
+    /// </summary>
+    static bool IsNoticeableChange(HueLight light, byte brightness, Color color)
+    {
+        if (light.State is not { On: true } state || light.Tint is not { } tint)
+            return true;
+        static bool Near(byte a, byte b, int tolerance) => Math.Abs(a - b) <= tolerance;
+        return !(Near(state.Brightness, brightness, 2) && Near(tint.R, color.R, 4) && Near(tint.G, color.G, 4) && Near(tint.B, color.B, 4));
     }
 
     /// <returns>Average color of columns [x0, x1), and a brightness (1–254) from how bright that area is.</returns>
