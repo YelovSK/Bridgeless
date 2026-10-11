@@ -9,7 +9,8 @@ namespace PhilipsBT;
 public partial class LightCard : UserControl
 {
     readonly IReadOnlyList<HueLight> lights;
-    // Set while copying state into the controls (including XAML defaults during init), so it doesn't echo back as writes.
+    // Set while copying state into the controls, so it doesn't echo back as writes. Starts set because Avalonia
+    // coerces slider values late (on first show), and nothing should be sent before the real state is known.
     bool syncing = true;
 
     public LightCard(string name, IReadOnlyList<HueLight> lights)
@@ -19,7 +20,6 @@ public partial class LightCard : UserControl
         LightName.Text = name;
         TemperaturePanel.IsVisible = lights.Any(l => l.SupportsTemperature);
         ColorPanel.IsVisible = lights.Any(l => l.SupportsColor);
-        syncing = false;
     }
 
     protected override void OnAttachedToVisualTree(VisualTreeAttachmentEventArgs e)
