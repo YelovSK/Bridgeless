@@ -18,6 +18,8 @@ public sealed class HueLight : IDisposable
     static readonly Guid BrightnessChar = Guid.Parse("932c32bd-0003-47a2-835a-a8d455b859dd");
     static readonly Guid TemperatureChar = Guid.Parse("932c32bd-0004-47a2-835a-a8d455b859dd");
     static readonly Guid ColorChar = Guid.Parse("932c32bd-0005-47a2-835a-a8d455b859dd");
+    // Takes several settings in one write as [id][length][value] entries; format per the HueBLE library.
+    static readonly Guid CombinedChar = Guid.Parse("932c32bd-0007-47a2-835a-a8d455b859dd");
 
     readonly BluetoothLEDevice device;
     readonly GattSession session;
@@ -144,6 +146,26 @@ public sealed class HueLight : IDisposable
         BitConverter.TryWriteBytes(bytes.AsSpan(0, 2), (ushort)(x * 0xFFFF));
         BitConverter.TryWriteBytes(bytes.AsSpan(2, 2), (ushort)(y * 0xFFFF));
         Send(ColorChar, bytes);
+    }
+
+    /// <summary>Turns the light on and sets brightness and color, in a single write when the light supports it.</summary>
+    public void SetOnBrightnessColor(byte brightness, Color color)
+    {
+        if (!chars.ContainsKey(CombinedChar))
+        {
+            SetRgb(color);
+            SetBrightness(brightness);
+            return;
+        }
+
+        if (State != null)
+            State = State with { On = true, Brightness = brightness };
+        Tint = color;
+        var (x, y) = ColorMath.ColorToXy(color);
+        byte[] bytes = [0x01, 0x01, 0x01, 0x02, 0x01, brightness, 0x04, 0x04, 0, 0, 0, 0];
+        BitConverter.TryWriteBytes(bytes.AsSpan(8, 2), (ushort)(x * 0xFFFF));
+        BitConverter.TryWriteBytes(bytes.AsSpan(10, 2), (ushort)(y * 0xFFFF));
+        Send(CombinedChar, bytes);
     }
 
     // Sliders fire far faster than BLE writes complete, so only the latest value per characteristic is kept.

@@ -84,8 +84,7 @@ sealed class ScreenSync
             var (color, brightness) = Average(pixels, Width * i / lights.Count, Width * (i + 1) / lights.Count);
             // Reversed to match this desk's layout; a per-light position setting would be the real fix.
             var light = lights[lights.Count - 1 - i];
-            light.SetRgb(color);
-            light.SetBrightness(brightness);
+            light.SetOnBrightnessColor(brightness, color);
         }
 
         if (Stopwatch.GetElapsedTime(lastReport) >= TimeSpan.FromSeconds(1))
