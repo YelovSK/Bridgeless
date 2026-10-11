@@ -20,6 +20,9 @@ public partial class LightCard : UserControl
         LightName.Text = name;
         TemperaturePanel.IsVisible = lights.Any(l => l.SupportsTemperature);
         ColorPanel.IsVisible = lights.Any(l => l.SupportsColor);
+        // Writes stay off until RefreshAsync confirms it, but showing the last known state avoids a blank card.
+        if (lights.Select(l => l.State).FirstOrDefault(s => s != null) is { } known)
+            Show(known);
     }
 
     protected override void OnAttachedToVisualTree(VisualTreeAttachmentEventArgs e)
@@ -38,7 +41,8 @@ public partial class LightCard : UserControl
 
     public async Task RefreshAsync()
     {
-        Status.Text = "Connecting…";
+        if (lights.Any(l => l.State == null))
+            Status.Text = "Connecting…";
         var states = await Task.WhenAll(lights.Select(l => l.ReadStateAsync()));
         var unreachable = states.Count(s => s == null);
         Status.Text = unreachable == 0 ? ""
@@ -50,9 +54,14 @@ public partial class LightCard : UserControl
             return;
 
         syncing = true;
+        Show(state);
+        syncing = false;
+    }
+
+    void Show(LightState state)
+    {
         Power.IsChecked = state.On;
         Brightness.Value = state.Brightness;
-        syncing = false;
     }
 
     void OnUnreachable(HueLight light) =>

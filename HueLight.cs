@@ -25,6 +25,9 @@ public sealed class HueLight : IDisposable
 
     public string Name { get; }
 
+    /// <summary>Last state read from or sent to the light; null until the first successful read.</summary>
+    public LightState? State { get; private set; }
+
     /// <summary>Raised on the UI thread when a write doesn't reach the light.</summary>
     public event Action<HueLight>? Unreachable;
 
@@ -84,7 +87,7 @@ public sealed class HueLight : IDisposable
             var brightness = await chars[BrightnessChar].ReadValueAsync(BluetoothCacheMode.Uncached);
             if (power.Status != GattCommunicationStatus.Success || brightness.Status != GattCommunicationStatus.Success)
                 return null;
-            return new LightState(power.Value.ToArray()[0] == 1, brightness.Value.ToArray()[0]);
+            return State = new LightState(power.Value.ToArray()[0] == 1, brightness.Value.ToArray()[0]);
         }
         catch (Exception e) when (e is COMException or ObjectDisposedException)
         {
@@ -92,10 +95,20 @@ public sealed class HueLight : IDisposable
         }
     }
 
-    public void SetPower(bool on) => Send(PowerChar, [(byte)(on ? 1 : 0)]);
+    public void SetPower(bool on)
+    {
+        if (State != null)
+            State = State with { On = on };
+        Send(PowerChar, [(byte)(on ? 1 : 0)]);
+    }
 
     /// <param name="brightness">1–254</param>
-    public void SetBrightness(byte brightness) => Send(BrightnessChar, [brightness]);
+    public void SetBrightness(byte brightness)
+    {
+        if (State != null)
+            State = State with { Brightness = brightness };
+        Send(BrightnessChar, [brightness]);
+    }
 
     public void SetTemperature(int kelvin)
     {
