@@ -15,7 +15,6 @@ sealed class ScreenSync
 {
     readonly Dictionary<string, ScreenZone> zones = [];
     HueLight? identifying;
-    const string InstantSetting = "screen-instant";
     // Short, because the bars set the actual pace: a tick only captures when some bar can take a new color, so this
     // bounds how stale the color is when it's sent.
     static readonly TimeSpan Interval = TimeSpan.FromMilliseconds(5);
@@ -118,7 +117,7 @@ sealed class ScreenSync
             var (color, screenBrightness) = averages[(int)GetZone(light)];
             var brightness = (byte)Math.Max(1, screenBrightness * BrightnessPercent / 100);
             if (IsNoticeableChange(light, brightness, color))
-                light.SetOnBrightnessColor(brightness, color, fade: !Instant);
+                light.SetOnBrightnessColor(brightness, color);
         }
     }
 
@@ -132,17 +131,6 @@ sealed class ScreenSync
         Measured?.Invoke(string.Join("\n", lines));
         (lastReport, captureTotal, captures) = (Stopwatch.GetTimestamp(), TimeSpan.Zero, 0);
     }
-
-    /// <summary>Instant: colors switch without fading. Otherwise the light's own 100 ms fade smooths the steps.</summary>
-    public bool Instant
-    {
-        get;
-        set
-        {
-            field = value;
-            Settings.Set(InstantSetting, value);
-        }
-    } = Settings.Get(InstantSetting);
 
     const string BrightnessSetting = "screen-brightness";
 

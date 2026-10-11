@@ -183,9 +183,10 @@ public sealed class HueLight : IDisposable
         Send(ColorChar, bytes);
     }
 
-    /// <summary>Turns the light on and sets brightness and color, in a single write when the light supports it.</summary>
-    /// <param name="fade">Whether the light fades into the new color over 100 ms rather than switching instantly.</param>
-    public void SetOnBrightnessColor(byte brightness, Color color, bool fade)
+    /// <summary>
+    /// Turns the light on and sets brightness and color instantly, in a single write when the light supports it.
+    /// </summary>
+    public void SetOnBrightnessColor(byte brightness, Color color)
     {
         if (!chars.ContainsKey(CombinedChar))
         {
@@ -198,9 +199,8 @@ public sealed class HueLight : IDisposable
             State = State with { On = true, Brightness = brightness };
         Tint = color;
         var (x, y) = ColorMath.ColorToXy(color);
-        // On, brightness, xy, and a transition in 100 ms units; 100 ms is the shortest fade, and still faster than
-        // the light's default one.
-        byte[] bytes = [0x01, 0x01, 0x01, 0x02, 0x01, brightness, 0x04, 0x04, 0, 0, 0, 0, 0x05, 0x02, (byte)(fade ? 1 : 0), 0x00];
+        // On, brightness, xy, and a zero transition time; without it the light fades over its slow default.
+        byte[] bytes = [0x01, 0x01, 0x01, 0x02, 0x01, brightness, 0x04, 0x04, 0, 0, 0, 0, 0x05, 0x02, 0x00, 0x00];
         BitConverter.TryWriteBytes(bytes.AsSpan(8, 2), (ushort)(x * 0xFFFF));
         BitConverter.TryWriteBytes(bytes.AsSpan(10, 2), (ushort)(y * 0xFFFF));
         Send(CombinedChar, bytes);
