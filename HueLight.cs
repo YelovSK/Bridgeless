@@ -52,8 +52,21 @@ public sealed class HueLight : IDisposable
     /// <summary>Stable across runs (the Bluetooth address), unlike <see cref="Name"/>, which lights can share.</summary>
     public string Id { get; }
 
-    /// <summary>Raised on the UI thread when a write doesn't reach the light.</summary>
-    public event Action<HueLight>? Unreachable;
+    /// <summary>Whether the last read or write got through; null before the first attempt.</summary>
+    public bool? Reachable
+    {
+        get;
+        private set
+        {
+            if (field == value)
+                return;
+            field = value;
+            ReachableChanged?.Invoke();
+        }
+    }
+
+    /// <summary>Raised on the UI thread when <see cref="Reachable"/> changes.</summary>
+    public event Action? ReachableChanged;
 
     HueLight(string name, BluetoothLEDevice device, GattSession session, Dictionary<Guid, GattCharacteristic> chars)
     {
@@ -110,12 +123,14 @@ public sealed class HueLight : IDisposable
         {
             var power = await chars[PowerChar].ReadValueAsync(BluetoothCacheMode.Uncached);
             var brightness = await chars[BrightnessChar].ReadValueAsync(BluetoothCacheMode.Uncached);
-            if (power.Status != GattCommunicationStatus.Success || brightness.Status != GattCommunicationStatus.Success)
+            Reachable = power.Status == GattCommunicationStatus.Success && brightness.Status == GattCommunicationStatus.Success;
+            if (Reachable == false)
                 return null;
             return State = new LightState(power.Value.ToArray()[0] == 1, brightness.Value.ToArray()[0]);
         }
         catch (Exception e) when (e is COMException or ObjectDisposedException)
         {
+            Reachable = false;
             return null;
         }
     }
@@ -206,10 +221,10 @@ public sealed class HueLight : IDisposable
                 var started = Stopwatch.GetTimestamp();
                 var status = await characteristic.WriteValueAsync(value.AsBuffer());
                 Stats.Add(Stopwatch.GetElapsedTime(started));
-                if (status != GattCommunicationStatus.Success)
+                Reachable = status == GattCommunicationStatus.Success;
+                if (Reachable == false)
                 {
                     pending.Remove(id);
-                    Unreachable?.Invoke(this);
                     return;
                 }
             } while (pending.Remove(id, out value!));
@@ -217,7 +232,7 @@ public sealed class HueLight : IDisposable
         catch (Exception e) when (e is COMException or ObjectDisposedException)
         {
             pending.Remove(id);
-            Unreachable?.Invoke(this);
+            Reachable = false;
         }
         finally
         {
