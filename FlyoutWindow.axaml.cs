@@ -27,9 +27,11 @@ public partial class FlyoutWindow : Window
         {
             screenSync.IsRunning = ScreenSyncSwitch.IsChecked == true;
             Cards.IsEnabled = !screenSync.IsRunning;
-            ScreenSyncStats.IsVisible = Zones.IsVisible = screenSync.IsRunning;
+            ScreenSyncOptions.IsVisible = screenSync.IsRunning;
             ScreenSyncStats.Text = "Measuring…";
         };
+        ScreenSyncBrightness.Value = screenSync.BrightnessPercent;
+        ScreenSyncBrightness.ValueChanged += (_, e) => screenSync.BrightnessPercent = (int)e.NewValue;
         screenSync.Measured += stats => ScreenSyncStats.Text = stats;
         Deactivated += (_, _) =>
         {

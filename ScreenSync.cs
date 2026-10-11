@@ -93,7 +93,8 @@ sealed class ScreenSync
                 ScreenZone.Right => (Width / 2, Width),
                 _ => (0, Width),
             };
-            var (color, brightness) = Average(pixels, x0, x1);
+            var (color, screenBrightness) = Average(pixels, x0, x1);
+            var brightness = (byte)Math.Max(1, screenBrightness * BrightnessPercent / 100);
             if (IsNoticeableChange(light, brightness, color))
                 light.SetOnBrightnessColor(brightness, color);
         }
@@ -105,6 +106,19 @@ sealed class ScreenSync
             (lastReport, captureTotal, captures) = (Stopwatch.GetTimestamp(), TimeSpan.Zero, 0);
         }
     }
+
+    const string BrightnessSetting = "screen-brightness";
+
+    /// <summary>Scales the brightness taken from the screen, 5–100.</summary>
+    public int BrightnessPercent
+    {
+        get;
+        set
+        {
+            field = value;
+            Settings.Write(BrightnessSetting, value.ToString());
+        }
+    } = int.TryParse(Settings.Read(BrightnessSetting), out var saved) ? saved : 100;
 
     public ScreenZone GetZone(HueLight light)
     {
