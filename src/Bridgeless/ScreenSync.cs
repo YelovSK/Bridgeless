@@ -85,8 +85,6 @@ sealed partial class ScreenSync
     // Started from the UI thread, so everything except capturing and averaging runs there, as HueLight requires.
     async Task RunAsync(CancellationToken token)
     {
-        // Windows timers tick every ~15.6 ms unless a process asks for finer resolution.
-        timeBeginPeriod(1);
         try
         {
             while (true)
@@ -94,10 +92,6 @@ sealed partial class ScreenSync
         }
         catch (OperationCanceledException)
         {
-        }
-        finally
-        {
-            timeEndPeriod(1);
         }
     }
 
@@ -111,9 +105,10 @@ sealed partial class ScreenSync
         var downscale = Math.Max(0, (int)Math.Round(Math.Log2(display.Width / 64.0)));
         var screen = capture.RegisterCaptureZone(0, 0, display.Width, display.Height, downscale);
 
-        using var timer = new PeriodicTimer(Interval);
-        while (DisplayName == displayName && await timer.WaitForNextTickAsync(token))
+        using var timer = new HighResolutionTimer();
+        while (DisplayName == displayName)
         {
+            await timer.DelayAsync(Interval, token);
             Report();
             if (!getLights().Any(IsReady))
                 continue;
@@ -281,10 +276,4 @@ sealed partial class ScreenSync
     [LibraryImport("user32.dll")]
     [return: MarshalAs(UnmanagedType.Bool)]
     private static partial bool GetMonitorInfoW(nint monitor, ref MonitorInfoEx info);
-
-    [LibraryImport("winmm.dll")]
-    private static partial uint timeBeginPeriod(uint milliseconds);
-
-    [LibraryImport("winmm.dll")]
-    private static partial uint timeEndPeriod(uint milliseconds);
 }
