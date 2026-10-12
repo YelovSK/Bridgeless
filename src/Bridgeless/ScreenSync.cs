@@ -12,7 +12,7 @@ public enum ScreenZone { Left, Whole, Right }
 /// Repeatedly captures the screen, shrunk to a few pixels on the GPU, and sets each light to the average color of its
 /// zone of the screen.
 /// </summary>
-sealed class ScreenSync
+sealed partial class ScreenSync
 {
     readonly Dictionary<string, ScreenZone> zones = [];
     HueLight? identifying;
@@ -251,7 +251,7 @@ sealed class ScreenSync
     {
         const uint MONITOR_DEFAULTTOPRIMARY = 1;
         var info = new MonitorInfoEx { Size = Marshal.SizeOf<MonitorInfoEx>() };
-        if (!GetMonitorInfoW(MonitorFromPoint(default, MONITOR_DEFAULTTOPRIMARY), ref info))
+        if (!GetMonitorInfoW(MonitorFromPoint(new Point(0, 0), MONITOR_DEFAULTTOPRIMARY), ref info))
             return null;
         ReadOnlySpan<ushort> device = info.Device;
         var name = MemoryMarshal.Cast<ushort, char>(device);
@@ -273,10 +273,18 @@ sealed class ScreenSync
     [InlineArray(32)]
     struct DeviceNameBuffer { ushort first; }
 
-    // POINT is two ints passed by value, so a 64-bit integer stands in for it; 0 is the point (0, 0).
-    [DllImport("user32.dll")] static extern nint MonitorFromPoint(long point, uint flags);
-    [DllImport("user32.dll")] static extern bool GetMonitorInfoW(nint monitor, ref MonitorInfoEx info);
+    readonly record struct Point(int X, int Y);
 
-    [DllImport("winmm.dll")] static extern uint timeBeginPeriod(uint milliseconds);
-    [DllImport("winmm.dll")] static extern uint timeEndPeriod(uint milliseconds);
+    [LibraryImport("user32.dll")]
+    private static partial nint MonitorFromPoint(Point point, uint flags);
+
+    [LibraryImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static partial bool GetMonitorInfoW(nint monitor, ref MonitorInfoEx info);
+
+    [LibraryImport("winmm.dll")]
+    private static partial uint timeBeginPeriod(uint milliseconds);
+
+    [LibraryImport("winmm.dll")]
+    private static partial uint timeEndPeriod(uint milliseconds);
 }
