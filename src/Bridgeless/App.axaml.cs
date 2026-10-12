@@ -4,6 +4,7 @@ using Avalonia.Controls.ApplicationLifetimes;
 using Avalonia.Markup.Xaml;
 using Avalonia.Media;
 using Avalonia.Media.Imaging;
+using Avalonia.Threading;
 using Microsoft.Win32;
 
 namespace Bridgeless;
@@ -35,7 +36,20 @@ public partial class App : Application
 
         var tray = new TrayIcon { Icon = CreateIcon(flyout.Lights), ToolTipText = "Hue lights", Menu = menu };
         tray.Clicked += (_, _) => flyout.Toggle();
-        HueLight.AnyChanged += () => tray.Icon = CreateIcon(flyout.Lights);
+        // Lights change up to ~60 times a second during screen sync, and each redraw costs almost a millisecond, so
+        // the first change schedules one redraw a moment later and any changes until then ride along with it.
+        var iconRedrawPending = false;
+        HueLight.AnyChanged += () =>
+        {
+            if (iconRedrawPending)
+                return;
+            iconRedrawPending = true;
+            DispatcherTimer.RunOnce(() =>
+            {
+                iconRedrawPending = false;
+                tray.Icon = CreateIcon(flyout.Lights);
+            }, TimeSpan.FromMilliseconds(100));
+        };
         TrayIcon.SetIcons(this, [tray]);
 
         _ = flyout.RescanAsync();
