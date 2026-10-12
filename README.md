@@ -1,3 +1,6 @@
+# Disclaimer
+This entire repo is 100% vibe-coded. Initially, I simply wanted to control my Hue lights on my desktop, so I asked Claude to build a simple tray app. However, I realized it should be possible to replicate Hue Sync as well, even when connected only via Bluetooth. It works so well on my end that I decided to open-source it, just in case someone might want to try it out.
+
 # Bridgeless
 
 A Windows tray app for controlling Philips Hue lights over Bluetooth, without a Hue Bridge. It can also make the lights follow the colors on your screen, like Hue Sync, at around 10 ms latency.
