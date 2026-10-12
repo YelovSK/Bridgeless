@@ -20,10 +20,9 @@ Built and tested with two Hue Play light bars on Windows 11.
 
 ## Building
 
-Requires the .NET 10 SDK and Windows 11. The app is published with Native AOT, which needs the Visual Studio C++ build tools. If publishing fails with `'vswhere.exe' is not recognized`, add the Visual Studio installer folder to `PATH` first:
+Requires the .NET 10 SDK and Windows 11. The app is published with Native AOT, which needs the Visual Studio C++ build tools.
 
 ```powershell
-$env:PATH += ";${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer"
 dotnet publish -c Release -r win-x64
 ```
 
