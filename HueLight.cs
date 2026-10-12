@@ -6,7 +6,7 @@ using Windows.Devices.Bluetooth;
 using Windows.Devices.Bluetooth.GenericAttributeProfile;
 using Windows.Devices.Enumeration;
 
-namespace PhilipsBT;
+namespace Bridgeless;
 
 public record LightState(bool On, byte Brightness);
 

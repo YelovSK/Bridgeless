@@ -1,7 +1,7 @@
 using Avalonia;
 using Avalonia.Controls;
 
-namespace PhilipsBT;
+namespace Bridgeless;
 
 static class Program
 {

@@ -1,7 +1,7 @@
 using System.Diagnostics;
 using Avalonia.Media;
 
-namespace PhilipsBT;
+namespace Bridgeless;
 
 static class ColorMath
 {

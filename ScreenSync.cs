@@ -3,7 +3,7 @@ using System.Runtime.InteropServices;
 using Avalonia.Media;
 using ScreenCapture.NET;
 
-namespace PhilipsBT;
+namespace Bridgeless;
 
 public enum ScreenZone { Left, Whole, Right }
 

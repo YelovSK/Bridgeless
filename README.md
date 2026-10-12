@@ -1,8 +1,10 @@
-# PhilipsBT
+# Bridgeless
 
 A Windows tray app for controlling Philips Hue lights over Bluetooth, without a Hue Bridge. It can also make the lights follow the colors on your screen, like Hue Sync, at around 10 ms latency.
 
 Built and tested with two Hue Play light bars on Windows 11.
+
+> Not affiliated with or endorsed by Signify or Philips. Philips and Hue are trademarks of their respective owners; they're used here only to describe which lights this app works with.
 
 ## Features
 
@@ -43,4 +45,4 @@ The flyout shows live stats while screen sync runs: captures per second, writes 
 
 ## Settings
 
-Stored in `%LocalAppData%\PhilipsBT`, one small file per setting. "Start with Windows" is a value under `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`.
+Stored in `%LocalAppData%\Bridgeless`, one small file per setting. "Start with Windows" is a value under `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`.

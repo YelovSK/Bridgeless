@@ -6,7 +6,7 @@ using Avalonia.Media;
 using Avalonia.Media.Imaging;
 using Microsoft.Win32;
 
-namespace PhilipsBT;
+namespace Bridgeless;
 
 public partial class App : Application
 {
@@ -50,15 +50,15 @@ public partial class App : Application
         get
         {
             using var key = Registry.CurrentUser.OpenSubKey(RunKey);
-            return key?.GetValue(nameof(PhilipsBT)) != null;
+            return key?.GetValue(nameof(Bridgeless)) != null;
         }
         set
         {
             using var key = Registry.CurrentUser.CreateSubKey(RunKey);
             if (value)
-                key.SetValue(nameof(PhilipsBT), $"\"{Environment.ProcessPath}\"");
+                key.SetValue(nameof(Bridgeless), $"\"{Environment.ProcessPath}\"");
             else
-                key.DeleteValue(nameof(PhilipsBT), throwOnMissingValue: false);
+                key.DeleteValue(nameof(Bridgeless), throwOnMissingValue: false);
         }
     }
 

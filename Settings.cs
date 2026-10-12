@@ -1,10 +1,10 @@
-namespace PhilipsBT;
+namespace Bridgeless;
 
-/// <summary>Settings stored in %LocalAppData%\PhilipsBT as one small file per setting, holding its value.</summary>
+/// <summary>Settings stored in %LocalAppData%\Bridgeless as one small file per setting, holding its value.</summary>
 static class Settings
 {
     static readonly string Dir = Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "PhilipsBT");
+        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Bridgeless");
 
     public static string? Read(string name)
     {
