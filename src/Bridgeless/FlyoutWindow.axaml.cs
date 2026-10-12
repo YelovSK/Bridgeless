@@ -119,7 +119,8 @@ public partial class FlyoutWindow : Window
             foreach (var light in lights)
                 Cards.Children.Add(new LightCard(light.Name, [light]));
 
-        if (IsVisible && !IsScreenMode)
+        // Also while hidden, so the tray icon shows the lights' real colors from startup.
+        if (!IsScreenMode)
             await RefreshCardsAsync();
     }
 
