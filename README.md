@@ -26,8 +26,6 @@ Requires the .NET 10 SDK and Windows 11. The app is published with Native AOT, w
 dotnet publish -c Release -r win-x64
 ```
 
-The output in `bin\Release\net10.0-windows10.0.22621.0\win-x64\publish` is the exe plus three native DLLs that Avalonia needs next to it.
-
 ## How it works
 
 **Talking to the lights.** Bridgeless Hue lights expose a Bluetooth LE GATT service (`932c32bd-0000-…`) with one characteristic per setting: power, brightness, color temperature (mireds) and color (CIE xy). The app uses the built-in Windows Bluetooth APIs, with no extra Bluetooth library. Writes are coalesced: each setting has at most one write in flight, and newer values replace the waiting one, so dragging a slider never floods the light.
