@@ -22,7 +22,7 @@ jobs:
         shell: pwsh
         run: |
           $version = "${{ github.ref_name }}".TrimStart("v")
-          dotnet publish -c Release -r win-x64 -o publish -p:Version=$version
+          dotnet publish src/Bridgeless/Bridgeless.csproj -c Release -r win-x64 -o publish -p:Version=$version
 
       - name: Zip
         shell: pwsh

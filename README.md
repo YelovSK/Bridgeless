@@ -28,7 +28,7 @@ Built and tested with two Hue Play light bars on Windows 11.
 Requires the .NET 10 SDK and Windows 11. The app is published with Native AOT, which needs the Visual Studio C++ build tools.
 
 ```powershell
-dotnet publish -c Release -r win-x64
+dotnet publish src/Bridgeless -c Release -r win-x64
 ```
 
 ## How it works
