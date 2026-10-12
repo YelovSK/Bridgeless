@@ -9,21 +9,25 @@
         ShowInTaskbar="False"
         Topmost="True">
     <StackPanel Margin="16">
-        <DockPanel x:Name="SyncRow" IsVisible="False" Margin="0,0,0,8">
-            <ToggleSwitch x:Name="Sync" DockPanel.Dock="Right" OnContent="" OffContent="" />
-            <TextBlock Text="Sync lights" VerticalAlignment="Center" Opacity="0.7" />
-        </DockPanel>
-        <DockPanel x:Name="ScreenSyncRow" IsVisible="False" Margin="0,0,0,8">
-            <ToggleSwitch x:Name="ScreenSyncSwitch" DockPanel.Dock="Right" OnContent="" OffContent="" />
-            <TextBlock Text="Match screen colors" VerticalAlignment="Center" Opacity="0.7" />
-        </DockPanel>
-        <StackPanel x:Name="ScreenSyncOptions" IsVisible="False" Margin="0,0,0,8">
+        <TabStrip x:Name="Mode" IsVisible="False" Margin="0,0,0,8">
+            <TabStripItem Content="Manual" />
+            <TabStripItem Content="Screen" />
+        </TabStrip>
+        <TextBlock x:Name="Status" TextWrapping="Wrap" Opacity="0.7" />
+
+        <StackPanel x:Name="ManualPanel">
+            <DockPanel x:Name="TogetherRow" IsVisible="False" Margin="0,0,0,8">
+                <ToggleSwitch x:Name="Together" DockPanel.Dock="Right" OnContent="" OffContent="" />
+                <TextBlock Text="Control together" VerticalAlignment="Center" Opacity="0.7" />
+            </DockPanel>
+            <StackPanel x:Name="Cards" />
+        </StackPanel>
+
+        <StackPanel x:Name="ScreenPanel" IsVisible="False">
             <StackPanel x:Name="Zones" />
             <TextBlock Text="Brightness" Margin="0,4,0,0" Opacity="0.7" />
-            <Slider x:Name="ScreenSyncBrightness" Minimum="5" Maximum="100" />
-            <TextBlock x:Name="ScreenSyncStats" FontSize="11" Opacity="0.6" TextWrapping="Wrap" />
+            <Slider x:Name="ScreenBrightness" Minimum="5" Maximum="100" />
+            <TextBlock x:Name="ScreenStats" FontSize="11" Opacity="0.6" TextWrapping="Wrap" />
         </StackPanel>
-        <TextBlock x:Name="Status" TextWrapping="Wrap" Opacity="0.7" />
-        <StackPanel x:Name="Cards" />
     </StackPanel>
 </Window>

@@ -10,7 +10,8 @@ namespace Bridgeless;
 public partial class FlyoutWindow : Window
 {
     const int ScreenGap = 12;
-    const string SyncSetting = "sync-enabled";
+    const string TogetherSetting = "control-together";
+    const string ScreenModeSetting = "screen-mode";
     readonly ScreenSync screenSync;
     List<HueLight> lights = [];
     DateTime hiddenAt;
@@ -20,28 +21,51 @@ public partial class FlyoutWindow : Window
     public FlyoutWindow()
     {
         InitializeComponent();
-        Sync.IsChecked = Settings.Get(SyncSetting);
-        Sync.IsCheckedChanged += OnSyncChanged;
         screenSync = new ScreenSync(() => lights);
-        ScreenSyncSwitch.IsCheckedChanged += (_, _) =>
+        screenSync.Measured += stats => ScreenStats.Text = stats;
+
+        Mode.SelectedIndex = Settings.Get(ScreenModeSetting) ? 1 : 0;
+        Mode.SelectionChanged += (_, _) =>
         {
-            screenSync.IsRunning = ScreenSyncSwitch.IsChecked == true;
-            Cards.IsEnabled = !screenSync.IsRunning;
-            ScreenSyncOptions.IsVisible = screenSync.IsRunning;
-            ScreenSyncStats.Text = "Measuring…";
+            Settings.Set(ScreenModeSetting, IsScreenMode);
+            ApplyMode();
         };
-        ScreenSyncBrightness.Value = screenSync.BrightnessPercent;
-        ScreenSyncBrightness.ValueChanged += (_, e) => screenSync.BrightnessPercent = (int)e.NewValue;        screenSync.Measured += stats => ScreenSyncStats.Text = stats;
+        Together.IsChecked = Settings.Get(TogetherSetting);
+        Together.IsCheckedChanged += OnTogetherChanged;
+        ScreenBrightness.Value = screenSync.BrightnessPercent;
+        ScreenBrightness.ValueChanged += (_, e) => screenSync.BrightnessPercent = (int)e.NewValue;
+
         Deactivated += (_, _) =>
         {
             Hide();
             hiddenAt = DateTime.Now;
         };
         Opened += (_, _) => RoundCorners();
+        // Keeps the flyout against the taskbar when switching modes or cards changes its height.
+        SizeChanged += (_, _) =>
+        {
+            if (IsVisible)
+                PlaceNearTaskbar();
+        };
+    }
+
+    bool IsScreenMode => Mode.SelectedIndex == 1;
+
+    /// <summary>The selected mode is also what drives the lights: Screen mode runs screen sync, Manual stops it.</summary>
+    void ApplyMode()
+    {
+        ManualPanel.IsVisible = !IsScreenMode;
+        ScreenPanel.IsVisible = IsScreenMode;
+        var run = IsScreenMode && lights.Count > 0;
+        if (run && !screenSync.IsRunning)
+            ScreenStats.Text = "Measuring…";
+        screenSync.IsRunning = run;
     }
 
     public async Task RescanAsync()
     {
+        // Screen sync holds per-light connection requests, so it restarts with the new set of lights.
+        screenSync.IsRunning = false;
         foreach (var light in lights)
             light.Dispose();
         Cards.Children.Clear();
@@ -49,9 +73,10 @@ public partial class FlyoutWindow : Window
         Status.IsVisible = true;
 
         lights = await HueLight.FindPairedAsync();
-        SyncRow.IsVisible = lights.Count > 1;
-        ScreenSyncRow.IsVisible = lights.Count > 0;
+        Mode.IsVisible = lights.Count > 0;
+        TogetherRow.IsVisible = lights.Count > 1;
         BuildZoneRows();
+        ApplyMode();
 
         if (lights.Count == 0)
             Status.Text = "No paired Hue lights found. Make the light discoverable in the Hue app, pair it in Windows Bluetooth settings, then rescan from the tray menu.";
@@ -86,7 +111,7 @@ public partial class FlyoutWindow : Window
     async Task RebuildCardsAsync()
     {
         Cards.Children.Clear();
-        if (Sync.IsChecked == true && lights.Count > 1)
+        if (Together.IsChecked == true && lights.Count > 1)
             Cards.Children.Add(new LightCard("All lights", lights));
         else
             foreach (var light in lights)
@@ -96,9 +121,9 @@ public partial class FlyoutWindow : Window
             await RefreshCardsAsync();
     }
 
-    async void OnSyncChanged(object? sender, RoutedEventArgs e)
+    async void OnTogetherChanged(object? sender, RoutedEventArgs e)
     {
-        Settings.Set(SyncSetting, Sync.IsChecked == true);
+        Settings.Set(TogetherSetting, Together.IsChecked == true);
         await RebuildCardsAsync();
     }
 
@@ -112,18 +137,22 @@ public partial class FlyoutWindow : Window
         }
 
         Show();
-        if (Screens.ScreenFromWindow(this) is { } screen)
-        {
-            // The taskbar is on whichever side the work area falls short of the full screen.
-            var area = screen.WorkingArea;
-            var size = PixelSize.FromSize(Bounds.Size, screen.Scaling);
-            var gap = (int)(ScreenGap * screen.Scaling);
-            var x = area.X > screen.Bounds.X ? area.X + gap : area.Right - size.Width - gap;
-            var y = area.Y > screen.Bounds.Y ? area.Y + gap : area.Bottom - size.Height - gap;
-            Position = new PixelPoint(x, y);
-        }
+        PlaceNearTaskbar();
         Activate();
         _ = RefreshCardsAsync();
+    }
+
+    void PlaceNearTaskbar()
+    {
+        if (Screens.ScreenFromWindow(this) is not { } screen)
+            return;
+        // The taskbar is on whichever side the work area falls short of the full screen.
+        var area = screen.WorkingArea;
+        var size = PixelSize.FromSize(Bounds.Size, screen.Scaling);
+        var gap = (int)(ScreenGap * screen.Scaling);
+        var x = area.X > screen.Bounds.X ? area.X + gap : area.Right - size.Width - gap;
+        var y = area.Y > screen.Bounds.Y ? area.Y + gap : area.Bottom - size.Height - gap;
+        Position = new PixelPoint(x, y);
     }
 
     Task RefreshCardsAsync() =>
