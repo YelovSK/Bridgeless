@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using Avalonia.Media;
 using ScreenCapture.NET;
@@ -55,47 +56,41 @@ sealed class ScreenSync
         }
     }
 
+    const string DisplaySetting = "screen-display";
+
+    /// <summary>Windows device name of the display to follow, like \\.\DISPLAY2; null means the primary display.</summary>
+    public string? DisplayName
+    {
+        get;
+        set
+        {
+            field = value;
+            Settings.Write(DisplaySetting, value);
+        }
+    } = Settings.Read(DisplaySetting);
+
+    public static IReadOnlyList<Display> GetDisplays()
+    {
+        using var service = new DX11ScreenCaptureService();
+        return [.. service.GetGraphicsCards().SelectMany(service.GetDisplays)];
+    }
+
+    /// <summary>The display with the given name, else the primary one, e.g. after the chosen monitor was unplugged.</summary>
+    public static Display ResolveDisplay(IReadOnlyList<Display> displays, string? name)
+    {
+        var primary = PrimaryDeviceName();
+        return displays.Where(d => d.DeviceName == name).Concat(displays.Where(d => d.DeviceName == primary)).Concat(displays).First();
+    }
+
     // Started from the UI thread, so everything except capturing and averaging runs there, as HueLight requires.
     async Task RunAsync(CancellationToken token)
     {
-        using var service = new DX11ScreenCaptureService();
-        var display = service.GetGraphicsCards().SelectMany(service.GetDisplays).First();
-        var capture = service.GetScreenCapture(display);
-        // The GPU halves the image this many times before it's copied back; ~64 px wide is plenty for averages.
-        var downscale = Math.Max(0, (int)Math.Round(Math.Log2(display.Width / 64.0)));
-        var screen = capture.RegisterCaptureZone(0, 0, display.Width, display.Height, downscale);
-
-        using var timer = new PeriodicTimer(Interval);
         // Windows timers tick every ~15.6 ms unless a process asks for finer resolution.
         timeBeginPeriod(1);
         try
         {
-            while (await timer.WaitForNextTickAsync(token))
-            {
-                Report();
-                if (!getLights().Any(IsReady))
-                    continue;
-
-                var averages = await Task.Run(() =>
-                {
-                    var started = Stopwatch.GetTimestamp();
-                    capture.CaptureScreen();
-                    using var _ = screen.Lock();
-                    var pixels = screen.RawBuffer;
-                    var (stride, width, height) = (screen.Stride, screen.Width, screen.Height);
-                    // Indexed by ScreenZone.
-                    (Color, byte)[] averages =
-                    [
-                        Average(pixels, stride, height, 0, width / 2),
-                        Average(pixels, stride, height, 0, width),
-                        Average(pixels, stride, height, width / 2, width),
-                    ];
-                    captureTotal += Stopwatch.GetElapsedTime(started);
-                    captures++;
-                    return averages;
-                }, token);
-                Apply(averages);
-            }
+            while (true)
+                await CaptureDisplayAsync(DisplayName, token);
         }
         catch (OperationCanceledException)
         {
@@ -103,6 +98,45 @@ sealed class ScreenSync
         finally
         {
             timeEndPeriod(1);
+        }
+    }
+
+    /// <summary>Syncs from one display until cancelled or <see cref="DisplayName"/> changes.</summary>
+    async Task CaptureDisplayAsync(string? displayName, CancellationToken token)
+    {
+        using var service = new DX11ScreenCaptureService();
+        var display = ResolveDisplay([.. service.GetGraphicsCards().SelectMany(service.GetDisplays)], displayName);
+        var capture = service.GetScreenCapture(display);
+        // The GPU halves the image this many times before it's copied back; ~64 px wide is plenty for averages.
+        var downscale = Math.Max(0, (int)Math.Round(Math.Log2(display.Width / 64.0)));
+        var screen = capture.RegisterCaptureZone(0, 0, display.Width, display.Height, downscale);
+
+        using var timer = new PeriodicTimer(Interval);
+        while (DisplayName == displayName && await timer.WaitForNextTickAsync(token))
+        {
+            Report();
+            if (!getLights().Any(IsReady))
+                continue;
+
+            var averages = await Task.Run(() =>
+            {
+                var started = Stopwatch.GetTimestamp();
+                capture.CaptureScreen();
+                using var _ = screen.Lock();
+                var pixels = screen.RawBuffer;
+                var (stride, width, height) = (screen.Stride, screen.Width, screen.Height);
+                // Indexed by ScreenZone.
+                (Color, byte)[] averages =
+                [
+                    Average(pixels, stride, height, 0, width / 2),
+                    Average(pixels, stride, height, 0, width),
+                    Average(pixels, stride, height, width / 2, width),
+                ];
+                captureTotal += Stopwatch.GetElapsedTime(started);
+                captures++;
+                return averages;
+            }, token);
+            Apply(averages);
         }
     }
 
@@ -211,6 +245,37 @@ sealed class ScreenSync
         byte Boost(double c) => (byte)Math.Clamp(gray + (c - gray) * 1.6, 0, 255);
         return (Color.FromRgb(Boost(r), Boost(g), Boost(b)), brightness);
     }
+
+    /// <summary>Device name of the primary display, which always contains the desktop origin.</summary>
+    static string? PrimaryDeviceName()
+    {
+        const uint MONITOR_DEFAULTTOPRIMARY = 1;
+        var info = new MonitorInfoEx { Size = Marshal.SizeOf<MonitorInfoEx>() };
+        if (!GetMonitorInfoW(MonitorFromPoint(default, MONITOR_DEFAULTTOPRIMARY), ref info))
+            return null;
+        ReadOnlySpan<ushort> device = info.Device;
+        var name = MemoryMarshal.Cast<ushort, char>(device);
+        return new string(name[..name.IndexOf('\0')]);
+    }
+
+    struct Rect { public int Left, Top, Right, Bottom; }
+
+    [StructLayout(LayoutKind.Sequential)]
+    struct MonitorInfoEx
+    {
+        public int Size;
+        public Rect Monitor, Work;
+        public int Flags;
+        public DeviceNameBuffer Device;
+    }
+
+    // ushort rather than char keeps the struct blittable, so it marshals without runtime-generated code.
+    [InlineArray(32)]
+    struct DeviceNameBuffer { ushort first; }
+
+    // POINT is two ints passed by value, so a 64-bit integer stands in for it; 0 is the point (0, 0).
+    [DllImport("user32.dll")] static extern nint MonitorFromPoint(long point, uint flags);
+    [DllImport("user32.dll")] static extern bool GetMonitorInfoW(nint monitor, ref MonitorInfoEx info);
 
     [DllImport("winmm.dll")] static extern uint timeBeginPeriod(uint milliseconds);
     [DllImport("winmm.dll")] static extern uint timeEndPeriod(uint milliseconds);

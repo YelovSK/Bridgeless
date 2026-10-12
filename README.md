@@ -13,7 +13,7 @@ Built and tested with two Hue Play light bars on Windows 11.
 
 - **Tray flyout** with two modes:
   - **Manual**: per-light on/off, brightness, and a White (color temperature) / Color mode. "Control together" puts all lights on one card.
-  - **Screen**: lights follow the screen's average color. Each light can follow the left half, right half or the whole screen, and has an Identify button that blinks it.
+  - **Screen**: lights follow the screen's average color. Each light can follow the left half, right half or the whole screen, and has an Identify button that blinks it. With several monitors, you pick which one to follow (the main one by default).
 - **Tray icon** shows the lights' current colors.
 - **Start with Windows** option in the tray menu.
 

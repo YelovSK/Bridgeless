@@ -24,6 +24,10 @@
         </StackPanel>
 
         <StackPanel x:Name="ScreenPanel" IsVisible="False">
+            <DockPanel x:Name="DisplayRow" IsVisible="False" Margin="0,0,0,4">
+                <TabStrip x:Name="DisplayPicker" DockPanel.Dock="Right" />
+                <TextBlock Text="Display" VerticalAlignment="Center" Opacity="0.7" />
+            </DockPanel>
             <StackPanel x:Name="Zones" />
             <TextBlock Text="Brightness" Margin="0,4,0,0" Opacity="0.7" />
             <Slider x:Name="ScreenBrightness" Minimum="5" Maximum="100" />

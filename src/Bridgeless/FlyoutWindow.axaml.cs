@@ -4,6 +4,7 @@ using Avalonia.Controls;
 using Avalonia.Controls.Primitives;
 using Avalonia.Interactivity;
 using Avalonia.Layout;
+using ScreenCapture.NET;
 
 namespace Bridgeless;
 
@@ -14,6 +15,8 @@ public partial class FlyoutWindow : Window
     const string ScreenModeSetting = "screen-mode";
     readonly ScreenSync screenSync;
     List<HueLight> lights = [];
+    IReadOnlyList<Display> displays = [];
+    bool buildingDisplayPicker;
     DateTime hiddenAt;
 
     public IReadOnlyList<HueLight> Lights => lights;
@@ -32,6 +35,7 @@ public partial class FlyoutWindow : Window
         };
         Together.IsChecked = Settings.Get(TogetherSetting);
         Together.IsCheckedChanged += OnTogetherChanged;
+        DisplayPicker.SelectionChanged += OnDisplayPicked;
         ScreenBrightness.Value = screenSync.BrightnessPercent;
         ScreenBrightness.ValueChanged += (_, e) => screenSync.BrightnessPercent = (int)e.NewValue;
 
@@ -77,6 +81,7 @@ public partial class FlyoutWindow : Window
         lights = await HueLight.FindPairedAsync();
         Mode.IsVisible = lights.Count > 0;
         TogetherRow.IsVisible = lights.Count > 1;
+        BuildDisplayPicker();
         BuildZoneRows();
         ApplyMode();
 
@@ -86,6 +91,27 @@ public partial class FlyoutWindow : Window
             Status.IsVisible = false;
 
         await RebuildCardsAsync();
+    }
+
+    /// <summary>Lets screen sync follow another monitor; only shown when there's more than one.</summary>
+    void BuildDisplayPicker()
+    {
+        buildingDisplayPicker = true;
+        displays = ScreenSync.GetDisplays();
+        DisplayRow.IsVisible = displays.Count > 1;
+        var current = ScreenSync.ResolveDisplay(displays, screenSync.DisplayName);
+        var primary = ScreenSync.ResolveDisplay(displays, null);
+        // Windows numbers displays in their device names, like \\.\DISPLAY2.
+        DisplayPicker.ItemsSource = displays.Select(d => d.DeviceName.TrimStart('\\', '.').Replace("DISPLAY", "") + (d == primary ? " (main)" : "")).ToList();
+        DisplayPicker.SelectedIndex = displays.ToList().IndexOf(current);
+        buildingDisplayPicker = false;
+    }
+
+    void OnDisplayPicked(object? sender, SelectionChangedEventArgs e)
+    {
+        // Replacing the items selects one on its own; only a click should change the setting.
+        if (!buildingDisplayPicker && DisplayPicker.SelectedIndex >= 0)
+            screenSync.DisplayName = displays[DisplayPicker.SelectedIndex].DeviceName;
     }
 
     /// <summary>One row per light to pick which part of the screen it follows, numbered like the stats readout.</summary>
