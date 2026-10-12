@@ -8,7 +8,6 @@ namespace Bridgeless;
 /// <summary>Controls one light, or several in lockstep.</summary>
 public partial class LightCard : UserControl
 {
-    const string ColorModeSetting = "color-mode";
     readonly IReadOnlyList<HueLight> lights;
     readonly bool hasTemperature, hasColor;
     // Set while copying state into the controls, so it doesn't echo back as writes. Starts set because Avalonia
@@ -23,7 +22,8 @@ public partial class LightCard : UserControl
         hasTemperature = lights.Any(l => l.SupportsTemperature);
         hasColor = lights.Any(l => l.SupportsColor);
         Mode.IsVisible = hasTemperature && hasColor;
-        Mode.SelectedIndex = hasColor && (!hasTemperature || Settings.Get(ColorModeSetting)) ? 1 : 0;
+        // Until the light reports its mode.
+        Mode.SelectedIndex = hasTemperature || !hasColor ? 0 : 1;
         ShowMode();
         Mode.SelectionChanged += OnModeChanged;
         // Writes stay off until RefreshAsync confirms it, but showing the last known state avoids a blank card.
@@ -75,6 +75,16 @@ public partial class LightCard : UserControl
     {
         Power.IsChecked = state.On;
         Brightness.Value = state.Brightness;
+        if (state.Kelvin is { } kelvin && hasTemperature)
+        {
+            Mode.SelectedIndex = 0;
+            Temperature.Value = kelvin;
+        }
+        else if (state.Xy is var (x, y) && hasColor)
+        {
+            Mode.SelectedIndex = 1;
+            Hue.Value = ColorMath.XyToColor(x, y).ToHsv().H;
+        }
     }
 
     void ShowReachability()
@@ -104,7 +114,6 @@ public partial class LightCard : UserControl
     void OnModeChanged(object? sender, SelectionChangedEventArgs e)
     {
         ShowMode();
-        Settings.Set(ColorModeSetting, ColorMode);
         SendAll();
     }
 

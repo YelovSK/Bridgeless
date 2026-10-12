@@ -19,6 +19,23 @@ static class ColorMath
         return sum == 0 ? (0.3127, 0.3290) : (x / sum, y / sum);
     }
 
+    /// <summary>CIE xy back to an sRGB color at full brightness, the inverse of <see cref="ColorToXy"/>.</summary>
+    public static Color XyToColor(double x, double y)
+    {
+        if (y <= 0)
+            return Colors.White;
+        var (cx, cy, cz) = (x / y, 1.0, (1 - x - y) / y);
+
+        // Inverse of the wide-gamut matrix in ColorToXy. Colors outside the RGB range come out negative; clip them.
+        var r = Math.Max(0, cx * 1.656492 - cy * 0.354851 - cz * 0.255038);
+        var g = Math.Max(0, -cx * 0.707196 + cy * 1.655397 + cz * 0.036152);
+        var b = Math.Max(0, cx * 0.051713 - cy * 0.121364 + cz * 1.011530);
+        var max = Math.Max(r, Math.Max(g, b));
+        if (max == 0)
+            return Colors.White;
+        return Color.FromRgb(Encode(r / max), Encode(g / max), Encode(b / max));
+    }
+
     /// <summary>Fully saturated hue (0–360°) to color.</summary>
     public static Color HueToColor(double hue)
     {
@@ -47,6 +64,9 @@ static class ColorMath
 
     static double Linearize(double c) => c > 0.04045 ? Math.Pow((c + 0.055) / 1.055, 2.4) : c / 12.92;
 
+    /// <summary>Linear 0–1 back to an sRGB byte, the inverse of <see cref="Linearize"/>.</summary>
+    static byte Encode(double c) => ToByte(255 * (c <= 0.0031308 ? 12.92 * c : 1.055 * Math.Pow(c, 1 / 2.4) - 0.055));
+
     static byte ToByte(double c) => (byte)Math.Clamp(c, 0, 255);
 
     [Conditional("DEBUG")]
@@ -57,5 +77,11 @@ static class ColorMath
         Debug.Assert(HueToColor(360) == HueToColor(0), "hue wraps");
         Debug.Assert(ColorToXy(Colors.Black) == (0.3127, 0.3290), "black doesn't divide by zero");
         Debug.Assert(KelvinToColor(6600) == Color.FromRgb(255, 255, 255), "6600K is white");
+        foreach (var hue in new[] { 0.0, 60, 120, 200, 300 })
+        {
+            var (hx, hy) = ColorToXy(HueToColor(hue));
+            var roundTrip = XyToColor(hx, hy).ToHsv().H;
+            Debug.Assert(Math.Abs((roundTrip - hue + 540) % 360 - 180) < 2, $"hue {hue} survives xy and back");
+        }
     }
 }

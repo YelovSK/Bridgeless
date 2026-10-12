@@ -8,7 +8,9 @@ using Windows.Devices.Enumeration;
 
 namespace Bridgeless;
 
-public record LightState(bool On, byte Brightness);
+/// <param name="Kelvin">Set in white mode.</param>
+/// <param name="Xy">Set in color mode, as CIE xy.</param>
+public record LightState(bool On, byte Brightness, int? Kelvin = null, (double X, double Y)? Xy = null);
 
 /// <summary>A bridgeless Hue light, talking to its Bluetooth LE light-control service.</summary>
 public sealed class HueLight : IDisposable
@@ -124,6 +126,22 @@ public sealed class HueLight : IDisposable
     {
         try
         {
+            if (chars.TryGetValue(CombinedChar, out var combined))
+            {
+                var result = await combined.ReadValueAsync(BluetoothCacheMode.Uncached);
+                Reachable = result.Status == GattCommunicationStatus.Success;
+                if (Reachable == false)
+                    return null;
+                if (ParseCombined(result.Value.ToArray()) is { } parsed)
+                {
+                    if (parsed.Kelvin is { } kelvin)
+                        Tint = ColorMath.KelvinToColor(kelvin);
+                    else if (parsed.Xy is var (x, y))
+                        Tint = ColorMath.XyToColor(x, y);
+                    return State = parsed;
+                }
+            }
+
             var power = await chars[PowerChar].ReadValueAsync(BluetoothCacheMode.Uncached);
             var brightness = await chars[BrightnessChar].ReadValueAsync(BluetoothCacheMode.Uncached);
             Reachable = power.Status == GattCommunicationStatus.Success && brightness.Status == GattCommunicationStatus.Success;
@@ -139,6 +157,42 @@ public sealed class HueLight : IDisposable
     }
 
     /// <summary>
+    /// Parses the combined characteristic's [id][length][value] entries: on/off, brightness, and either a temperature
+    /// (white mode) or an xy color (color mode). Entries it doesn't know, like effects, are skipped.
+    /// </summary>
+    static LightState? ParseCombined(byte[] data)
+    {
+        bool? on = null;
+        byte? brightness = null;
+        int? kelvin = null;
+        (double, double)? xy = null;
+        for (var i = 0; i + 2 <= data.Length;)
+        {
+            var (id, length) = (data[i], data[i + 1]);
+            if (i + 2 + length > data.Length)
+                break;
+            var value = data.AsSpan(i + 2, length);
+            switch (id)
+            {
+                case 0x01 when length == 1:
+                    on = value[0] == 1;
+                    break;
+                case 0x02 when length == 1:
+                    brightness = value[0];
+                    break;
+                case 0x03 when length == 2 && BitConverter.ToUInt16(value) is > 0 and var mired:
+                    kelvin = 1_000_000 / mired;
+                    break;
+                case 0x04 when length == 4:
+                    xy = (BitConverter.ToUInt16(value[..2]) / (double)0xFFFF, BitConverter.ToUInt16(value[2..]) / (double)0xFFFF);
+                    break;
+            }
+            i += 2 + length;
+        }
+        return on is { } o && brightness is { } b ? new LightState(o, b, kelvin, xy) : null;
+    }
+
+    /// <summary>
     /// Sets everything in one write, which also lets the light fade over <paramref name="transition"/> instead of
     /// its slow default. Each write carries the complete state, so dropping superseded ones loses nothing.
     /// </summary>
@@ -150,7 +204,7 @@ public sealed class HueLight : IDisposable
         (entry[0], entry[1]) = (0x04, 0x04);
         BitConverter.TryWriteBytes(entry.AsSpan(2, 2), (ushort)(x * 0xFFFF));
         BitConverter.TryWriteBytes(entry.AsSpan(4, 2), (ushort)(y * 0xFFFF));
-        SetAll(on, brightness, ColorChar, entry, color, transition, () => SetRgb(color));
+        SetAll(new LightState(on, brightness, Xy: (x, y)), ColorChar, entry, color, transition, () => SetRgb(color));
     }
 
     /// <inheritdoc cref="SetAll(bool, byte, Color, TimeSpan)"/>
@@ -159,19 +213,19 @@ public sealed class HueLight : IDisposable
         var entry = new byte[4];
         (entry[0], entry[1]) = (0x03, 0x02);
         BitConverter.TryWriteBytes(entry.AsSpan(2, 2), (ushort)(1_000_000 / kelvin));
-        SetAll(on, brightness, TemperatureChar, entry, ColorMath.KelvinToColor(kelvin), transition, () => SetTemperature(kelvin));
+        SetAll(new LightState(on, brightness, Kelvin: kelvin), TemperatureChar, entry, ColorMath.KelvinToColor(kelvin), transition, () => SetTemperature(kelvin));
     }
 
     /// <param name="colorChar">The separate characteristic for this kind of color; lights without it don't support it.</param>
     /// <param name="colorEntry">The color or temperature entry, already in [id][length][value] form.</param>
     /// <param name="setColorSeparately">Fallback for lights without the combined characteristic.</param>
-    void SetAll(bool on, byte brightness, Guid colorChar, byte[] colorEntry, Color tint, TimeSpan transition, Action setColorSeparately)
+    void SetAll(LightState state, Guid colorChar, byte[] colorEntry, Color tint, TimeSpan transition, Action setColorSeparately)
     {
-        State = new LightState(on, brightness);
+        State = state;
         if (!chars.ContainsKey(CombinedChar))
         {
-            SetPower(on);
-            Send(BrightnessChar, [brightness]);
+            SetPower(state.On);
+            Send(BrightnessChar, [state.Brightness]);
             setColorSeparately();
             return;
         }
@@ -181,7 +235,7 @@ public sealed class HueLight : IDisposable
         else
             Tint = tint;
         var steps = (ushort)(transition.TotalMilliseconds / 100);
-        byte[] bytes = [0x01, 0x01, (byte)(on ? 1 : 0), 0x02, 0x01, brightness, .. colorEntry, 0x05, 0x02, (byte)steps, (byte)(steps >> 8)];
+        byte[] bytes = [0x01, 0x01, (byte)(state.On ? 1 : 0), 0x02, 0x01, state.Brightness, .. colorEntry, 0x05, 0x02, (byte)steps, (byte)(steps >> 8)];
         Send(CombinedChar, bytes);
     }
 
