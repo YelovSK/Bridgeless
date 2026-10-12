@@ -67,16 +67,7 @@ public partial class LightCard : UserControl
         // Never got the lights' real state, so there are no settings of ours to restore.
         if (syncing)
             return RefreshAsync();
-
-        foreach (var light in lights)
-        {
-            light.SetPower(Power.IsChecked == true);
-            light.SetBrightness((byte)Brightness.Value);
-        }
-        if (ColorMode)
-            SendColor();
-        else
-            SendTemperature();
+        SendAll();
         return Task.CompletedTask;
     }
 
@@ -94,21 +85,13 @@ public partial class LightCard : UserControl
             : $"{unreachable} of {lights.Count} unreachable";
     }
 
-    void OnPowerChanged(object? sender, RoutedEventArgs e)
-    {
-        if (syncing)
-            return;
-        foreach (var light in lights)
-            light.SetPower(Power.IsChecked == true);
-    }
+    void OnPowerChanged(object? sender, RoutedEventArgs e) => SendAll();
 
-    void OnBrightnessChanged(object? sender, RangeBaseValueChangedEventArgs e)
-    {
-        if (syncing)
-            return;
-        foreach (var light in lights)
-            light.SetBrightness((byte)e.NewValue);
-    }
+    void OnBrightnessChanged(object? sender, RangeBaseValueChangedEventArgs e) => SendAll();
+
+    void OnTemperatureChanged(object? sender, RangeBaseValueChangedEventArgs e) => SendAll();
+
+    void OnHueChanged(object? sender, RangeBaseValueChangedEventArgs e) => SendAll();
 
     bool ColorMode => Mode.SelectedIndex == 1;
 
@@ -122,31 +105,21 @@ public partial class LightCard : UserControl
     {
         ShowMode();
         Settings.Set(ColorModeSetting, ColorMode);
-        // Switching mode should switch the light right away, not on the next slider drag.
-        if (ColorMode)
-            SendColor();
-        else
-            SendTemperature();
+        SendAll();
     }
 
-    void OnTemperatureChanged(object? sender, RangeBaseValueChangedEventArgs e) => SendTemperature();
-
-    void OnHueChanged(object? sender, RangeBaseValueChangedEventArgs e) => SendColor();
-
-    void SendTemperature()
+    /// <summary>Sends the whole card state on any change, so the light can fade quickly into it in one write.</summary>
+    void SendAll()
     {
         if (syncing)
             return;
+        var on = Power.IsChecked == true;
+        var brightness = (byte)Brightness.Value;
+        var transition = TimeSpan.FromMilliseconds(100);
         foreach (var light in lights)
-            light.SetTemperature((int)Temperature.Value);
-    }
-
-    void SendColor()
-    {
-        if (syncing)
-            return;
-        var color = ColorMath.HueToColor(Hue.Value);
-        foreach (var light in lights)
-            light.SetRgb(color);
+            if (ColorMode)
+                light.SetAll(on, brightness, ColorMath.HueToColor(Hue.Value), transition);
+            else
+                light.SetAll(on, brightness, (int)Temperature.Value, transition);
     }
 }

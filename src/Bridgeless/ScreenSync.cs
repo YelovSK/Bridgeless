@@ -117,7 +117,7 @@ sealed class ScreenSync
             var (color, screenBrightness) = averages[(int)GetZone(light)];
             var brightness = (byte)Math.Max(1, screenBrightness * BrightnessPercent / 100);
             if (IsNoticeableChange(light, brightness, color))
-                light.SetOnBrightnessColor(brightness, color);
+                light.SetAll(true, brightness, color, TimeSpan.Zero);
         }
     }
 

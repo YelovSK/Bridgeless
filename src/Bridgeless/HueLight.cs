@@ -138,7 +138,54 @@ public sealed class HueLight : IDisposable
         }
     }
 
-    public void SetPower(bool on)
+    /// <summary>
+    /// Sets everything in one write, which also lets the light fade over <paramref name="transition"/> instead of
+    /// its slow default. Each write carries the complete state, so dropping superseded ones loses nothing.
+    /// </summary>
+    /// <param name="brightness">1–254</param>
+    public void SetAll(bool on, byte brightness, Color color, TimeSpan transition)
+    {
+        var (x, y) = ColorMath.ColorToXy(color);
+        var entry = new byte[6];
+        (entry[0], entry[1]) = (0x04, 0x04);
+        BitConverter.TryWriteBytes(entry.AsSpan(2, 2), (ushort)(x * 0xFFFF));
+        BitConverter.TryWriteBytes(entry.AsSpan(4, 2), (ushort)(y * 0xFFFF));
+        SetAll(on, brightness, ColorChar, entry, color, transition, () => SetRgb(color));
+    }
+
+    /// <inheritdoc cref="SetAll(bool, byte, Color, TimeSpan)"/>
+    public void SetAll(bool on, byte brightness, int kelvin, TimeSpan transition)
+    {
+        var entry = new byte[4];
+        (entry[0], entry[1]) = (0x03, 0x02);
+        BitConverter.TryWriteBytes(entry.AsSpan(2, 2), (ushort)(1_000_000 / kelvin));
+        SetAll(on, brightness, TemperatureChar, entry, ColorMath.KelvinToColor(kelvin), transition, () => SetTemperature(kelvin));
+    }
+
+    /// <param name="colorChar">The separate characteristic for this kind of color; lights without it don't support it.</param>
+    /// <param name="colorEntry">The color or temperature entry, already in [id][length][value] form.</param>
+    /// <param name="setColorSeparately">Fallback for lights without the combined characteristic.</param>
+    void SetAll(bool on, byte brightness, Guid colorChar, byte[] colorEntry, Color tint, TimeSpan transition, Action setColorSeparately)
+    {
+        State = new LightState(on, brightness);
+        if (!chars.ContainsKey(CombinedChar))
+        {
+            SetPower(on);
+            Send(BrightnessChar, [brightness]);
+            setColorSeparately();
+            return;
+        }
+
+        if (!chars.ContainsKey(colorChar))
+            colorEntry = [];
+        else
+            Tint = tint;
+        var steps = (ushort)(transition.TotalMilliseconds / 100);
+        byte[] bytes = [0x01, 0x01, (byte)(on ? 1 : 0), 0x02, 0x01, brightness, .. colorEntry, 0x05, 0x02, (byte)steps, (byte)(steps >> 8)];
+        Send(CombinedChar, bytes);
+    }
+
+    void SetPower(bool on)
     {
         if (State != null)
             State = State with { On = on };
@@ -158,22 +205,14 @@ public sealed class HueLight : IDisposable
         }
     }
 
-    /// <param name="brightness">1–254</param>
-    public void SetBrightness(byte brightness)
-    {
-        if (State != null)
-            State = State with { Brightness = brightness };
-        Send(BrightnessChar, [brightness]);
-    }
-
-    public void SetTemperature(int kelvin)
+    void SetTemperature(int kelvin)
     {
         Tint = ColorMath.KelvinToColor(kelvin);
         var mired = (ushort)(1_000_000 / kelvin);
         Send(TemperatureChar, BitConverter.GetBytes(mired));
     }
 
-    public void SetRgb(Color color)
+    void SetRgb(Color color)
     {
         Tint = color;
         var (x, y) = ColorMath.ColorToXy(color);
@@ -181,29 +220,6 @@ public sealed class HueLight : IDisposable
         BitConverter.TryWriteBytes(bytes.AsSpan(0, 2), (ushort)(x * 0xFFFF));
         BitConverter.TryWriteBytes(bytes.AsSpan(2, 2), (ushort)(y * 0xFFFF));
         Send(ColorChar, bytes);
-    }
-
-    /// <summary>
-    /// Turns the light on and sets brightness and color instantly, in a single write when the light supports it.
-    /// </summary>
-    public void SetOnBrightnessColor(byte brightness, Color color)
-    {
-        if (!chars.ContainsKey(CombinedChar))
-        {
-            SetRgb(color);
-            SetBrightness(brightness);
-            return;
-        }
-
-        if (State != null)
-            State = State with { On = true, Brightness = brightness };
-        Tint = color;
-        var (x, y) = ColorMath.ColorToXy(color);
-        // On, brightness, xy, and a zero transition time; without it the light fades over its slow default.
-        byte[] bytes = [0x01, 0x01, 0x01, 0x02, 0x01, brightness, 0x04, 0x04, 0, 0, 0, 0, 0x05, 0x02, 0x00, 0x00];
-        BitConverter.TryWriteBytes(bytes.AsSpan(8, 2), (ushort)(x * 0xFFFF));
-        BitConverter.TryWriteBytes(bytes.AsSpan(10, 2), (ushort)(y * 0xFFFF));
-        Send(CombinedChar, bytes);
     }
 
     // Sliders fire far faster than BLE writes complete, so only the latest value per characteristic is kept.
