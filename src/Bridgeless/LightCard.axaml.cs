@@ -61,6 +61,25 @@ public partial class LightCard : UserControl
         syncing = false;
     }
 
+    /// <summary>Sends the card's own settings back to its lights, to take over again after screen sync.</summary>
+    public Task RestoreAsync()
+    {
+        // Never got the lights' real state, so there are no settings of ours to restore.
+        if (syncing)
+            return RefreshAsync();
+
+        foreach (var light in lights)
+        {
+            light.SetPower(Power.IsChecked == true);
+            light.SetBrightness((byte)Brightness.Value);
+        }
+        if (ColorMode)
+            SendColor();
+        else
+            SendTemperature();
+        return Task.CompletedTask;
+    }
+
     void Show(LightState state)
     {
         Power.IsChecked = state.On;

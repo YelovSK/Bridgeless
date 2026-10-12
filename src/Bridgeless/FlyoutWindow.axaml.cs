@@ -59,6 +59,8 @@ public partial class FlyoutWindow : Window
         var run = IsScreenMode && lights.Count > 0;
         if (run && !screenSync.IsRunning)
             ScreenStats.Text = "Measuring…";
+        if (!run && screenSync.IsRunning)
+            _ = Task.WhenAll(Cards.Children.OfType<LightCard>().Select(card => card.RestoreAsync()));
         screenSync.IsRunning = run;
     }
 
@@ -117,7 +119,7 @@ public partial class FlyoutWindow : Window
             foreach (var light in lights)
                 Cards.Children.Add(new LightCard(light.Name, [light]));
 
-        if (IsVisible)
+        if (IsVisible && !IsScreenMode)
             await RefreshCardsAsync();
     }
 
@@ -139,7 +141,9 @@ public partial class FlyoutWindow : Window
         Show();
         PlaceNearTaskbar();
         Activate();
-        _ = RefreshCardsAsync();
+        // In Screen mode the lights show screen colors, which would overwrite the cards' own settings.
+        if (!IsScreenMode)
+            _ = RefreshCardsAsync();
     }
 
     void PlaceNearTaskbar()
