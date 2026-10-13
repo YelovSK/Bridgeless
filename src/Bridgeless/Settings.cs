@@ -1,21 +1,21 @@
 namespace Bridgeless;
 
 /// <summary>Settings stored in %LocalAppData%\Bridgeless as one small file per setting, holding its value.</summary>
-static class Settings
+internal static class Settings
 {
-    static readonly string Dir = Path.Combine(
+    private static readonly string Dir = Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Bridgeless");
 
     public static string? Read(string name)
     {
-        var path = Path.Combine(Dir, name);
+        string path = Path.Combine(Dir, name);
         return File.Exists(path) ? File.ReadAllText(path) : null;
     }
 
     /// <param name="value">null removes the setting.</param>
     public static void Write(string name, string? value)
     {
-        var path = Path.Combine(Dir, name);
+        string path = Path.Combine(Dir, name);
         if (value == null)
         {
             File.Delete(path);
