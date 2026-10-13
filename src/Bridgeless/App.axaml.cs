@@ -7,7 +7,6 @@ using Avalonia.Media.Imaging;
 using Avalonia.Threading;
 using Bridgeless.Services;
 using Bridgeless.Views;
-using Microsoft.Win32;
 
 namespace Bridgeless;
 
@@ -25,10 +24,10 @@ public partial class App : Application
         var startup = new NativeMenuItem("Start with Windows")
         {
             ToggleType = MenuItemToggleType.CheckBox,
-            IsChecked = StartsWithWindows,
+            IsChecked = Settings.StartWithWindows,
         };
         // Set IsChecked from the result rather than toggling it, in case the menu already toggled it on click.
-        startup.Click += (_, _) => startup.IsChecked = StartsWithWindows = !StartsWithWindows;
+        startup.Click += (_, _) => startup.IsChecked = Settings.StartWithWindows = !Settings.StartWithWindows;
         var exit = new NativeMenuItem("Exit");
         exit.Click += (_, _) => ((IClassicDesktopStyleApplicationLifetime)ApplicationLifetime!).Shutdown();
         var menu = new NativeMenu();
@@ -59,30 +58,6 @@ public partial class App : Application
 
         _ = flyout.RescanAsync();
         base.OnFrameworkInitializationCompleted();
-    }
-
-    private const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
-
-    // ponytail: stores the exe's current path; moving the exe means toggling this off and on again.
-    private static bool StartsWithWindows
-    {
-        get
-        {
-            using RegistryKey? key = Registry.CurrentUser.OpenSubKey(RunKey);
-            return key?.GetValue(nameof(Bridgeless)) != null;
-        }
-        set
-        {
-            using RegistryKey key = Registry.CurrentUser.CreateSubKey(RunKey);
-            if (value)
-            {
-                key.SetValue(nameof(Bridgeless), $"\"{Environment.ProcessPath}\"");
-            }
-            else
-            {
-                key.DeleteValue(nameof(Bridgeless), throwOnMissingValue: false);
-            }
-        }
     }
 
     /// <summary>A circle in the lights' current color, split into one vertical slice per light.</summary>

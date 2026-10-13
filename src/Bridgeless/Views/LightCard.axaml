@@ -3,7 +3,7 @@
              x:Class="Bridgeless.Views.LightCard">
     <StackPanel Margin="0,4,0,12">
         <DockPanel>
-            <ToggleSwitch x:Name="Power" DockPanel.Dock="Right" OnContent="" OffContent="" IsCheckedChanged="OnPowerChanged" />
+            <ToggleSwitch x:Name="Power" DockPanel.Dock="Right" OnContent="" OffContent="" IsCheckedChanged="OnControlChanged" />
             <StackPanel VerticalAlignment="Center">
                 <TextBlock x:Name="LightName" FontSize="14" FontWeight="SemiBold" />
                 <TextBlock x:Name="Status" FontSize="11" Opacity="0.6" />
@@ -12,7 +12,7 @@
 
         <StackPanel x:Name="Controls">
             <TextBlock Text="Brightness" Margin="0,8,0,0" Opacity="0.7" />
-            <Slider x:Name="Brightness" Minimum="1" Maximum="254" ValueChanged="OnBrightnessChanged" />
+            <Slider x:Name="Brightness" Minimum="1" Maximum="254" ValueChanged="OnControlChanged" />
 
             <TabStrip x:Name="Mode" Margin="0,4,0,0">
                 <TabStripItem Content="White" />
@@ -20,7 +20,7 @@
             </TabStrip>
 
             <StackPanel x:Name="TemperaturePanel">
-                <Slider x:Name="Temperature" Minimum="2000" Maximum="6500" Value="2700" ValueChanged="OnTemperatureChanged" />
+                <Slider x:Name="Temperature" Minimum="2000" Maximum="6500" Value="2700" ValueChanged="OnControlChanged" />
                 <Border Height="4" CornerRadius="2" Margin="6,0">
                     <Border.Background>
                         <LinearGradientBrush StartPoint="0%,0%" EndPoint="100%,0%">
@@ -33,7 +33,7 @@
             </StackPanel>
 
             <StackPanel x:Name="ColorPanel">
-                <Slider x:Name="Hue" Minimum="0" Maximum="360" ValueChanged="OnHueChanged" />
+                <Slider x:Name="Hue" Minimum="0" Maximum="360" ValueChanged="OnControlChanged" />
                 <Border Height="4" CornerRadius="2" Margin="6,0">
                     <Border.Background>
                         <LinearGradientBrush StartPoint="0%,0%" EndPoint="100%,0%">

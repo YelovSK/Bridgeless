@@ -10,6 +10,9 @@
     <!-- LibraryImport's generated marshalling code uses pointers -->
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <CopyOutputSymbolsToPublishDirectory>false</CopyOutputSymbolsToPublishDirectory>
+    <!-- Needed for the unused-using analyzer (IDE0005); the XML docs themselves aren't wanted, hence CS1591 and CS1573 -->
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+    <NoWarn>$(NoWarn);CS1591;CS1573</NoWarn>
   </PropertyGroup>
 
   <!-- SkiaSharp/HarfBuzz ship their own .pdb files as native assets -->

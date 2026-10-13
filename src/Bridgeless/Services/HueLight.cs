@@ -8,47 +8,71 @@ using Windows.Devices.Enumeration;
 
 namespace Bridgeless.Services;
 
-/// <summary>A bridgeless Hue light, talking to its Bluetooth LE light-control service.</summary>
+/// <summary>
+/// A bridgeless Hue light, controlled through its combined control characteristic: it takes and reports all settings
+/// as [id][length][value] entries, a format documented by the HueBLE project.
+/// </summary>
 public sealed class HueLight : IDisposable
 {
     private static readonly Guid LightService = Guid.Parse("932c32bd-0000-47a2-835a-a8d455b859dd");
-    private static readonly Guid PowerChar = Guid.Parse("932c32bd-0002-47a2-835a-a8d455b859dd");
-    private static readonly Guid BrightnessChar = Guid.Parse("932c32bd-0003-47a2-835a-a8d455b859dd");
+    // Only checked for existence, to tell which kinds of color a light supports.
     private static readonly Guid TemperatureChar = Guid.Parse("932c32bd-0004-47a2-835a-a8d455b859dd");
     private static readonly Guid ColorChar = Guid.Parse("932c32bd-0005-47a2-835a-a8d455b859dd");
-    // Takes several settings in one write as [id][length][value] entries; format per the HueBLE library.
     private static readonly Guid CombinedChar = Guid.Parse("932c32bd-0007-47a2-835a-a8d455b859dd");
+
+    private const byte PowerEntry = 0x01, BrightnessEntry = 0x02, TemperatureEntry = 0x03, ColorEntry = 0x04, TransitionEntry = 0x05;
 
     private readonly BluetoothLEDevice _device;
     private readonly GattSession _session;
+    private readonly GattCharacteristic _combined;
     private BluetoothLEPreferredConnectionParametersRequest? _fastConnection;
-    private readonly Dictionary<Guid, GattCharacteristic> _chars;
-    private readonly Dictionary<Guid, byte[]> _pending = [];
-    private readonly HashSet<Guid> _writing = [];
+    private bool _writing;
+    private byte[]? _pending;
+
+    private HueLight(string name, BluetoothLEDevice device, GattSession session, GattCharacteristic combined, bool supportsTemperature, bool supportsColor)
+    {
+        Name = name;
+        Id = device.BluetoothAddress.ToString("X12");
+        SupportsTemperature = supportsTemperature;
+        SupportsColor = supportsColor;
+        _device = device;
+        _session = session;
+        _combined = combined;
+    }
+
+    /// <summary>Raised on the UI thread whenever any light's <see cref="State"/> changes.</summary>
+    public static event Action? AnyChanged;
+
+    /// <summary>Raised on the UI thread when <see cref="Reachable"/> changes.</summary>
+    public event Action? ReachableChanged;
 
     public string Name { get; }
 
-    public WriteStats Stats { get; } = new();
+    /// <summary>Stable across runs (the Bluetooth address), unlike <see cref="Name"/>, which lights can share.</summary>
+    public string Id { get; }
 
-    /// <summary>Raised on the UI thread whenever any light's <see cref="State"/> or <see cref="Tint"/> changes.</summary>
-    public static event Action? AnyChanged;
+    public bool SupportsTemperature { get; }
+
+    public bool SupportsColor { get; }
+
+    public WriteStats Stats { get; } = new();
 
     /// <summary>Last state read from or sent to the light; null until the first successful read.</summary>
     public LightState? State
     {
         get;
-        private set { field = value; AnyChanged?.Invoke(); }
+        private set
+        {
+            field = value;
+            AnyChanged?.Invoke();
+        }
     }
 
-    /// <summary>Approximate color last sent to the light; null until this app sets one.</summary>
-    public Color? Tint
-    {
-        get;
-        private set { field = value; AnyChanged?.Invoke(); }
-    }
-
-    /// <summary>Stable across runs (the Bluetooth address), unlike <see cref="Name"/>, which lights can share.</summary>
-    public string Id { get; }
+    /// <summary>Approximate on-screen color of <see cref="State"/>, at full brightness.</summary>
+    public Color? Tint =>
+        State?.Kelvin is { } kelvin ? ColorMath.KelvinToColor(kelvin)
+        : State?.Xy is var (x, y) ? ColorMath.XyToColor(x, y)
+        : null;
 
     /// <summary>Whether the last read or write got through; null before the first attempt.</summary>
     public bool? Reachable
@@ -66,23 +90,11 @@ public sealed class HueLight : IDisposable
         }
     }
 
-    /// <summary>Raised on the UI thread when <see cref="Reachable"/> changes.</summary>
-    public event Action? ReachableChanged;
-
-    private HueLight(string name, BluetoothLEDevice device, GattSession session, Dictionary<Guid, GattCharacteristic> chars)
-    {
-        Name = name;
-        Id = device.BluetoothAddress.ToString("X12");
-        _device = device;
-        _session = session;
-        _chars = chars;
-    }
-
     public static async Task<List<HueLight>> FindPairedAsync()
     {
         DeviceInformationCollection infos = await DeviceInformation.FindAllAsync(BluetoothLEDevice.GetDeviceSelectorFromPairingState(true));
         var lights = new List<HueLight>();
-        foreach (DeviceInformation? info in infos)
+        foreach (DeviceInformation info in infos)
         {
             if (await TryOpenAsync(info) is { } light)
             {
@@ -101,7 +113,7 @@ public sealed class HueLight : IDisposable
             return null;
         }
 
-        // ponytail: uses the GATT cache Windows fills at pairing; a light paired but never connected won't show up.
+        // Uses the GATT cache Windows fills at pairing, so a light paired but never connected won't show up.
         GattDeviceServicesResult services = await device.GetGattServicesForUuidAsync(LightService);
         if (services.Status != GattCommunicationStatus.Success || services.Services.Count == 0)
         {
@@ -111,7 +123,7 @@ public sealed class HueLight : IDisposable
 
         GattCharacteristicsResult characteristics = await services.Services[0].GetCharacteristicsAsync();
         var chars = characteristics.Characteristics.ToDictionary(c => c.Uuid);
-        if (!chars.ContainsKey(PowerChar) || !chars.ContainsKey(BrightnessChar))
+        if (!chars.TryGetValue(CombinedChar, out GattCharacteristic? combined))
         {
             device.Dispose();
             return null;
@@ -119,49 +131,21 @@ public sealed class HueLight : IDisposable
 
         GattSession session = await GattSession.FromDeviceIdAsync(device.BluetoothDeviceId);
         session.MaintainConnection = true;
-        return new HueLight(info.Name, device, session, chars);
+        return new HueLight(info.Name, device, session, combined, chars.ContainsKey(TemperatureChar), chars.ContainsKey(ColorChar));
     }
-
-    public bool SupportsTemperature => _chars.ContainsKey(TemperatureChar);
-    public bool SupportsColor => _chars.ContainsKey(ColorChar);
 
     public async Task<LightState?> ReadStateAsync()
     {
         try
         {
-            if (_chars.TryGetValue(CombinedChar, out GattCharacteristic? combined))
-            {
-                GattReadResult result = await combined.ReadValueAsync(BluetoothCacheMode.Uncached);
-                Reachable = result.Status == GattCommunicationStatus.Success;
-                if (Reachable == false)
-                {
-                    return null;
-                }
-
-                if (ParseCombined(result.Value.ToArray()) is { } parsed)
-                {
-                    if (parsed.Kelvin is { } kelvin)
-                    {
-                        Tint = ColorMath.KelvinToColor(kelvin);
-                    }
-                    else if (parsed.Xy is var (x, y))
-                    {
-                        Tint = ColorMath.XyToColor(x, y);
-                    }
-
-                    return State = parsed;
-                }
-            }
-
-            GattReadResult power = await _chars[PowerChar].ReadValueAsync(BluetoothCacheMode.Uncached);
-            GattReadResult brightness = await _chars[BrightnessChar].ReadValueAsync(BluetoothCacheMode.Uncached);
-            Reachable = power.Status == GattCommunicationStatus.Success && brightness.Status == GattCommunicationStatus.Success;
-            if (Reachable == false)
+            GattReadResult result = await _combined.ReadValueAsync(BluetoothCacheMode.Uncached);
+            Reachable = result.Status == GattCommunicationStatus.Success;
+            if (Reachable == false || Parse(result.Value.ToArray()) is not { } state)
             {
                 return null;
             }
 
-            return State = new LightState(power.Value.ToArray()[0] == 1, brightness.Value.ToArray()[0]);
+            return State = state;
         }
         catch (Exception e) when (e is COMException or ObjectDisposedException)
         {
@@ -171,124 +155,22 @@ public sealed class HueLight : IDisposable
     }
 
     /// <summary>
-    /// Parses the combined characteristic's [id][length][value] entries: on/off, brightness, and either a temperature
-    /// (white mode) or an xy color (color mode). Entries it doesn't know, like effects, are skipped.
+    /// Sends the state, letting the light fade into it over <paramref name="transition"/> (in 100 ms steps) instead of
+    /// its slow default. While a write is in flight, only the newest state is kept to send next, since sliders change
+    /// far faster than the light can take writes, and each write carries the complete state anyway.
     /// </summary>
-    private static LightState? ParseCombined(byte[] data)
-    {
-        bool? on = null;
-        byte? brightness = null;
-        int? kelvin = null;
-        (double, double)? xy = null;
-        for (int i = 0; i + 2 <= data.Length;)
-        {
-            (byte id, byte length) = (data[i], data[i + 1]);
-            if (i + 2 + length > data.Length)
-            {
-                break;
-            }
-
-            Span<byte> value = data.AsSpan(i + 2, length);
-            switch (id)
-            {
-                case 0x01 when length == 1:
-                    on = value[0] == 1;
-                    break;
-                case 0x02 when length == 1:
-                    brightness = value[0];
-                    break;
-                case 0x03 when length == 2 && BitConverter.ToUInt16(value) is > 0 and var mired:
-                    kelvin = 1_000_000 / mired;
-                    break;
-                case 0x04 when length == 4:
-                    xy = (BitConverter.ToUInt16(value[..2]) / (double)0xFFFF, BitConverter.ToUInt16(value[2..]) / (double)0xFFFF);
-                    break;
-            }
-            i += 2 + length;
-        }
-        return on is { } o && brightness is { } b ? new LightState(o, b, kelvin, xy) : null;
-    }
-
-    /// <summary>
-    /// Sets everything in one write, which also lets the light fade over <paramref name="transition"/> instead of
-    /// its slow default. Each write carries the complete state, so dropping superseded ones loses nothing.
-    /// </summary>
-    /// <param name="brightness">1–254</param>
-    public void SetAll(bool on, byte brightness, Color color, TimeSpan transition)
-    {
-        if (Combine(on, brightness, color, transition) is { } bytes)
-        {
-            Send(CombinedChar, bytes);
-        }
-    }
-
-    /// <summary>
-    /// Like <see cref="SetAll(bool, byte, Color, TimeSpan)"/>, but writes right away and completes once the light
-    /// confirms, so a caller can pace itself to the light.
-    /// </summary>
-    /// <returns>Whether the light confirmed the write.</returns>
-    public async Task<bool> SetAllAsync(bool on, byte brightness, Color color, TimeSpan transition) =>
-        Combine(on, brightness, color, transition) is { } bytes && await WriteAsync(_chars[CombinedChar], bytes);
-
-    /// <inheritdoc cref="SetAll(bool, byte, Color, TimeSpan)"/>
-    public void SetAll(bool on, byte brightness, int kelvin, TimeSpan transition)
-    {
-        byte[] entry = new byte[4];
-        (entry[0], entry[1]) = (0x03, 0x02);
-        BitConverter.TryWriteBytes(entry.AsSpan(2, 2), (ushort)(1_000_000 / kelvin));
-        if (Combine(new LightState(on, brightness, Kelvin: kelvin), TemperatureChar, entry, ColorMath.KelvinToColor(kelvin), transition, () => SetTemperature(kelvin)) is { } bytes)
-        {
-            Send(CombinedChar, bytes);
-        }
-    }
-
-    private byte[]? Combine(bool on, byte brightness, Color color, TimeSpan transition)
-    {
-        (double x, double y) = ColorMath.ColorToXy(color);
-        byte[] entry = new byte[6];
-        (entry[0], entry[1]) = (0x04, 0x04);
-        BitConverter.TryWriteBytes(entry.AsSpan(2, 2), (ushort)(x * 0xFFFF));
-        BitConverter.TryWriteBytes(entry.AsSpan(4, 2), (ushort)(y * 0xFFFF));
-        return Combine(new LightState(on, brightness, Xy: (x, y)), ColorChar, entry, color, transition, () => SetRgb(color));
-    }
-
-    /// <summary>Records the new state and builds the combined write for it.</summary>
-    /// <param name="colorChar">The separate characteristic for this kind of color; lights without it don't support it.</param>
-    /// <param name="colorEntry">The color or temperature entry, already in [id][length][value] form.</param>
-    /// <param name="setColorSeparately">Fallback for lights without the combined characteristic.</param>
-    /// <returns>null for lights without the combined characteristic, after sending the separate writes instead.</returns>
-    private byte[]? Combine(LightState state, Guid colorChar, byte[] colorEntry, Color tint, TimeSpan transition, Action setColorSeparately)
+    public void Set(LightState state, TimeSpan transition)
     {
         State = state;
-        if (!_chars.ContainsKey(CombinedChar))
-        {
-            SetPower(state.On);
-            Send(BrightnessChar, [state.Brightness]);
-            setColorSeparately();
-            return null;
-        }
-
-        if (!_chars.ContainsKey(colorChar))
-        {
-            colorEntry = [];
-        }
-        else
-        {
-            Tint = tint;
-        }
-
-        ushort steps = (ushort)(transition.TotalMilliseconds / 100);
-        return [0x01, 0x01, (byte)(state.On ? 1 : 0), 0x02, 0x01, state.Brightness, .. colorEntry, 0x05, 0x02, (byte)steps, (byte)(steps >> 8)];
+        Send(Encode(state, transition));
     }
 
-    private void SetPower(bool on)
+    /// <summary>Like <see cref="Set"/>, but writes right away and completes once the light confirms.</summary>
+    /// <returns>Whether the light confirmed the write.</returns>
+    public Task<bool> SetAsync(LightState state, TimeSpan transition)
     {
-        if (State != null)
-        {
-            State = State with { On = on };
-        }
-
-        Send(PowerChar, [(byte)(on ? 1 : 0)]);
+        State = state;
+        return WriteAsync(Encode(state, transition));
     }
 
     /// <summary>Blinks the light twice so it can be told apart from others with the same name.</summary>
@@ -297,79 +179,11 @@ public sealed class HueLight : IDisposable
         bool wasOn = State?.On ?? true;
         for (int i = 0; i < 2; i++)
         {
-            SetPower(!wasOn);
+            Send([PowerEntry, 1, (byte)(wasOn ? 0 : 1)]);
             await Task.Delay(500);
-            SetPower(wasOn);
+            Send([PowerEntry, 1, (byte)(wasOn ? 1 : 0)]);
             await Task.Delay(500);
         }
-    }
-
-    private void SetTemperature(int kelvin)
-    {
-        Tint = ColorMath.KelvinToColor(kelvin);
-        ushort mired = (ushort)(1_000_000 / kelvin);
-        Send(TemperatureChar, BitConverter.GetBytes(mired));
-    }
-
-    private void SetRgb(Color color)
-    {
-        Tint = color;
-        (double x, double y) = ColorMath.ColorToXy(color);
-        byte[] bytes = new byte[4];
-        BitConverter.TryWriteBytes(bytes.AsSpan(0, 2), (ushort)(x * 0xFFFF));
-        BitConverter.TryWriteBytes(bytes.AsSpan(2, 2), (ushort)(y * 0xFFFF));
-        Send(ColorChar, bytes);
-    }
-
-    // Sliders fire far faster than BLE writes complete, so only the latest value per characteristic is kept.
-    private async void Send(Guid id, byte[] value)
-    {
-        if (!_chars.TryGetValue(id, out GattCharacteristic? characteristic))
-        {
-            return;
-        }
-
-        if (!_writing.Add(id))
-        {
-            if (_pending.ContainsKey(id))
-            {
-                Stats.Dropped++;
-            }
-
-            _pending[id] = value;
-            return;
-        }
-
-        try
-        {
-            while (await WriteAsync(characteristic, value) && _pending.Remove(id, out byte[]? next))
-            {
-                value = next;
-            }
-        }
-        finally
-        {
-            // After a failed write, values still waiting are dropped rather than retried into an unreachable light.
-            _pending.Remove(id);
-            _writing.Remove(id);
-        }
-    }
-
-    /// <returns>Whether the light confirmed the write.</returns>
-    private async Task<bool> WriteAsync(GattCharacteristic characteristic, byte[] value)
-    {
-        long started = Stopwatch.GetTimestamp();
-        try
-        {
-            GattCommunicationStatus status = await characteristic.WriteValueAsync(value.AsBuffer());
-            Stats.Add(Stopwatch.GetElapsedTime(started));
-            Reachable = status == GattCommunicationStatus.Success;
-        }
-        catch (Exception e) when (e is COMException or ObjectDisposedException)
-        {
-            Reachable = false;
-        }
-        return Reachable == true;
     }
 
     /// <summary>
@@ -380,6 +194,12 @@ public sealed class HueLight : IDisposable
     {
         _fastConnection?.Dispose();
         _fastConnection = _device.RequestPreferredConnectionParameters(BluetoothLEPreferredConnectionParameters.ThroughputOptimized);
+    }
+
+    public void ReleaseFastConnection()
+    {
+        _fastConnection?.Dispose();
+        _fastConnection = null;
     }
 
     /// <summary>The fast-connection request's status and the connection interval Windows actually negotiated.</summary>
@@ -397,16 +217,115 @@ public sealed class HueLight : IDisposable
         }
     }
 
-    public void ReleaseFastConnection()
-    {
-        _fastConnection?.Dispose();
-        _fastConnection = null;
-    }
-
     public void Dispose()
     {
         _fastConnection?.Dispose();
         _session.Dispose();
         _device.Dispose();
+    }
+
+    private byte[] Encode(LightState state, TimeSpan transition)
+    {
+        List<byte> bytes = [PowerEntry, 1, (byte)(state.On ? 1 : 0), BrightnessEntry, 1, state.Brightness];
+        if (state.Kelvin is { } kelvin && SupportsTemperature)
+        {
+            ushort mired = (ushort)(1_000_000 / kelvin);
+            bytes.AddRange([TemperatureEntry, 2, (byte)mired, (byte)(mired >> 8)]);
+        }
+        else if (state.Xy is var (x, y) && SupportsColor)
+        {
+            (ushort cx, ushort cy) = ((ushort)(x * 0xFFFF), (ushort)(y * 0xFFFF));
+            bytes.AddRange([ColorEntry, 4, (byte)cx, (byte)(cx >> 8), (byte)cy, (byte)(cy >> 8)]);
+        }
+
+        ushort steps = (ushort)(transition.TotalMilliseconds / 100);
+        bytes.AddRange([TransitionEntry, 2, (byte)steps, (byte)(steps >> 8)]);
+        return [.. bytes];
+    }
+
+    /// <summary>Parses the entries the light reports; ones it doesn't know, like effects, are skipped.</summary>
+    private static LightState? Parse(byte[] data)
+    {
+        bool? on = null;
+        byte? brightness = null;
+        int? kelvin = null;
+        (double, double)? xy = null;
+        for (int i = 0; i + 2 <= data.Length;)
+        {
+            (byte id, byte length) = (data[i], data[i + 1]);
+            if (i + 2 + length > data.Length)
+            {
+                break;
+            }
+
+            Span<byte> value = data.AsSpan(i + 2, length);
+            switch (id)
+            {
+                case PowerEntry when length == 1:
+                    on = value[0] == 1;
+                    break;
+                case BrightnessEntry when length == 1:
+                    brightness = value[0];
+                    break;
+                case TemperatureEntry when length == 2 && BitConverter.ToUInt16(value) is > 0 and var mired:
+                    kelvin = 1_000_000 / mired;
+                    break;
+                case ColorEntry when length == 4:
+                    xy = (BitConverter.ToUInt16(value[..2]) / (double)0xFFFF, BitConverter.ToUInt16(value[2..]) / (double)0xFFFF);
+                    break;
+            }
+
+            i += 2 + length;
+        }
+
+        return on is { } o && brightness is { } b ? new LightState(o, b, kelvin, xy) : null;
+    }
+
+    private async void Send(byte[] value)
+    {
+        if (_writing)
+        {
+            if (_pending != null)
+            {
+                Stats.Dropped++;
+            }
+
+            _pending = value;
+            return;
+        }
+
+        _writing = true;
+        try
+        {
+            while (await WriteAsync(value) && _pending is { } next)
+            {
+                _pending = null;
+                value = next;
+            }
+        }
+        finally
+        {
+            // After a failed write, a value still waiting is dropped rather than retried into an unreachable light.
+            _pending = null;
+            _writing = false;
+        }
+    }
+
+    /// <returns>Whether the light confirmed the write.</returns>
+    private async Task<bool> WriteAsync(byte[] value)
+    {
+        long started = Stopwatch.GetTimestamp();
+        try
+        {
+            GattCommunicationStatus status = await _combined.WriteValueAsync(value.AsBuffer());
+            Stats.Add(Stopwatch.GetElapsedTime(started));
+            Reachable = status == GattCommunicationStatus.Success;
+        }
+        catch (Exception e) when (e is COMException or ObjectDisposedException)
+        {
+            Reachable = false;
+        }
+
+        return Reachable == true;
     }
 }
