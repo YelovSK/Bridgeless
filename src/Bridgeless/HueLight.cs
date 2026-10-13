@@ -34,9 +34,6 @@ public sealed class HueLight : IDisposable
 
     public WriteStats Stats { get; } = new();
 
-    /// <summary>Whether a write is still waiting for the light's confirmation.</summary>
-    public bool IsBusy => writing.Count > 0;
-
     /// <summary>Raised on the UI thread whenever any light's <see cref="State"/> or <see cref="Tint"/> changes.</summary>
     public static event Action? AnyChanged;
 
@@ -199,13 +196,17 @@ public sealed class HueLight : IDisposable
     /// <param name="brightness">1–254</param>
     public void SetAll(bool on, byte brightness, Color color, TimeSpan transition)
     {
-        var (x, y) = ColorMath.ColorToXy(color);
-        var entry = new byte[6];
-        (entry[0], entry[1]) = (0x04, 0x04);
-        BitConverter.TryWriteBytes(entry.AsSpan(2, 2), (ushort)(x * 0xFFFF));
-        BitConverter.TryWriteBytes(entry.AsSpan(4, 2), (ushort)(y * 0xFFFF));
-        SetAll(new LightState(on, brightness, Xy: (x, y)), ColorChar, entry, color, transition, () => SetRgb(color));
+        if (Combine(on, brightness, color, transition) is { } bytes)
+            Send(CombinedChar, bytes);
     }
+
+    /// <summary>
+    /// Like <see cref="SetAll(bool, byte, Color, TimeSpan)"/>, but writes right away and completes once the light
+    /// confirms, so a caller can pace itself to the light.
+    /// </summary>
+    /// <returns>Whether the light confirmed the write.</returns>
+    public async Task<bool> SetAllAsync(bool on, byte brightness, Color color, TimeSpan transition) =>
+        Combine(on, brightness, color, transition) is { } bytes && await WriteAsync(chars[CombinedChar], bytes);
 
     /// <inheritdoc cref="SetAll(bool, byte, Color, TimeSpan)"/>
     public void SetAll(bool on, byte brightness, int kelvin, TimeSpan transition)
@@ -213,13 +214,26 @@ public sealed class HueLight : IDisposable
         var entry = new byte[4];
         (entry[0], entry[1]) = (0x03, 0x02);
         BitConverter.TryWriteBytes(entry.AsSpan(2, 2), (ushort)(1_000_000 / kelvin));
-        SetAll(new LightState(on, brightness, Kelvin: kelvin), TemperatureChar, entry, ColorMath.KelvinToColor(kelvin), transition, () => SetTemperature(kelvin));
+        if (Combine(new LightState(on, brightness, Kelvin: kelvin), TemperatureChar, entry, ColorMath.KelvinToColor(kelvin), transition, () => SetTemperature(kelvin)) is { } bytes)
+            Send(CombinedChar, bytes);
     }
 
+    byte[]? Combine(bool on, byte brightness, Color color, TimeSpan transition)
+    {
+        var (x, y) = ColorMath.ColorToXy(color);
+        var entry = new byte[6];
+        (entry[0], entry[1]) = (0x04, 0x04);
+        BitConverter.TryWriteBytes(entry.AsSpan(2, 2), (ushort)(x * 0xFFFF));
+        BitConverter.TryWriteBytes(entry.AsSpan(4, 2), (ushort)(y * 0xFFFF));
+        return Combine(new LightState(on, brightness, Xy: (x, y)), ColorChar, entry, color, transition, () => SetRgb(color));
+    }
+
+    /// <summary>Records the new state and builds the combined write for it.</summary>
     /// <param name="colorChar">The separate characteristic for this kind of color; lights without it don't support it.</param>
     /// <param name="colorEntry">The color or temperature entry, already in [id][length][value] form.</param>
     /// <param name="setColorSeparately">Fallback for lights without the combined characteristic.</param>
-    void SetAll(LightState state, Guid colorChar, byte[] colorEntry, Color tint, TimeSpan transition, Action setColorSeparately)
+    /// <returns>null for lights without the combined characteristic, after sending the separate writes instead.</returns>
+    byte[]? Combine(LightState state, Guid colorChar, byte[] colorEntry, Color tint, TimeSpan transition, Action setColorSeparately)
     {
         State = state;
         if (!chars.ContainsKey(CombinedChar))
@@ -227,7 +241,7 @@ public sealed class HueLight : IDisposable
             SetPower(state.On);
             Send(BrightnessChar, [state.Brightness]);
             setColorSeparately();
-            return;
+            return null;
         }
 
         if (!chars.ContainsKey(colorChar))
@@ -235,8 +249,7 @@ public sealed class HueLight : IDisposable
         else
             Tint = tint;
         var steps = (ushort)(transition.TotalMilliseconds / 100);
-        byte[] bytes = [0x01, 0x01, (byte)(state.On ? 1 : 0), 0x02, 0x01, state.Brightness, .. colorEntry, 0x05, 0x02, (byte)steps, (byte)(steps >> 8)];
-        Send(CombinedChar, bytes);
+        return [0x01, 0x01, (byte)(state.On ? 1 : 0), 0x02, 0x01, state.Brightness, .. colorEntry, 0x05, 0x02, (byte)steps, (byte)(steps >> 8)];
     }
 
     void SetPower(bool on)
@@ -291,28 +304,32 @@ public sealed class HueLight : IDisposable
 
         try
         {
-            do
-            {
-                var started = Stopwatch.GetTimestamp();
-                var status = await characteristic.WriteValueAsync(value.AsBuffer());
-                Stats.Add(Stopwatch.GetElapsedTime(started));
-                Reachable = status == GattCommunicationStatus.Success;
-                if (Reachable == false)
-                {
-                    pending.Remove(id);
-                    return;
-                }
-            } while (pending.Remove(id, out value!));
-        }
-        catch (Exception e) when (e is COMException or ObjectDisposedException)
-        {
-            pending.Remove(id);
-            Reachable = false;
+            while (await WriteAsync(characteristic, value) && pending.Remove(id, out var next))
+                value = next;
         }
         finally
         {
+            // After a failed write, values still waiting are dropped rather than retried into an unreachable light.
+            pending.Remove(id);
             writing.Remove(id);
         }
+    }
+
+    /// <returns>Whether the light confirmed the write.</returns>
+    async Task<bool> WriteAsync(GattCharacteristic characteristic, byte[] value)
+    {
+        var started = Stopwatch.GetTimestamp();
+        try
+        {
+            var status = await characteristic.WriteValueAsync(value.AsBuffer());
+            Stats.Add(Stopwatch.GetElapsedTime(started));
+            Reachable = status == GattCommunicationStatus.Success;
+        }
+        catch (Exception e) when (e is COMException or ObjectDisposedException)
+        {
+            Reachable = false;
+        }
+        return Reachable == true;
     }
 
     /// <summary>

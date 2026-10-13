@@ -16,12 +16,12 @@ sealed partial class ScreenSync
 {
     readonly Dictionary<string, ScreenZone> zones = [];
     HueLight? identifying;
-    // Short, because the bars set the actual pace: a tick only captures when some bar can take a new color, so this
-    // bounds how stale the color is when it's sent.
-    static readonly TimeSpan Interval = TimeSpan.FromMilliseconds(5);
+    // How long a light's loop waits when there was nothing worth sending; this bounds how late a change gets picked up.
+    static readonly TimeSpan IdleInterval = TimeSpan.FromMilliseconds(5);
     readonly Func<IReadOnlyList<HueLight>> getLights;
     CancellationTokenSource? running;
     long lastReport = Stopwatch.GetTimestamp();
+    readonly Lock captureLock = new();
     TimeSpan captureTotal;
     int captures;
 
@@ -105,48 +105,52 @@ sealed partial class ScreenSync
         var downscale = Math.Max(0, (int)Math.Round(Math.Log2(display.Width / 64.0)));
         var screen = capture.RegisterCaptureZone(0, 0, display.Width, display.Height, downscale);
 
+        await Task.WhenAll(getLights().Select(light => SyncLightAsync(light, () => CaptureAverages(capture, screen), displayName, token)));
+    }
+
+    /// <summary>
+    /// Each light runs its own loop, so it's paced by its own confirmations and always gets a frame captured right
+    /// when it can take a new color.
+    /// </summary>
+    async Task SyncLightAsync(HueLight light, Func<(Color Color, byte Brightness)[]> captureAverages, string? displayName, CancellationToken token)
+    {
         using var timer = new HighResolutionTimer();
         while (DisplayName == displayName)
         {
-            await timer.DelayAsync(Interval, token);
+            token.ThrowIfCancellationRequested();
             Report();
-            if (!getLights().Any(IsReady))
-                continue;
-
-            var averages = await Task.Run(() =>
+            if (light != identifying)
             {
-                var started = Stopwatch.GetTimestamp();
-                capture.CaptureScreen();
-                using var _ = screen.Lock();
-                var pixels = screen.RawBuffer;
-                var (stride, width, height) = (screen.Stride, screen.Width, screen.Height);
-                // Indexed by ScreenZone.
-                (Color, byte)[] averages =
-                [
-                    Average(pixels, stride, height, 0, width / 2),
-                    Average(pixels, stride, height, 0, width),
-                    Average(pixels, stride, height, width / 2, width),
-                ];
-                captureTotal += Stopwatch.GetElapsedTime(started);
-                captures++;
-                return averages;
-            }, token);
-            Apply(averages);
+                var (color, screenBrightness) = (await Task.Run(captureAverages, token))[(int)GetZone(light)];
+                var brightness = (byte)Math.Max(1, screenBrightness * BrightnessPercent / 100);
+                if (IsNoticeableChange(light, brightness, color) && await light.SetAllAsync(true, brightness, color, TimeSpan.Zero))
+                    continue;
+            }
+            // Nothing sent (or the write failed), so wait a moment rather than capturing again straight away.
+            await timer.DelayAsync(IdleInterval, token);
         }
     }
 
-    bool IsReady(HueLight light) => !light.IsBusy && light != identifying;
-
-    void Apply((Color Color, byte Brightness)[] averages)
+    /// <returns>Average color and brightness of each zone, indexed by <see cref="ScreenZone"/>.</returns>
+    (Color, byte)[] CaptureAverages(IScreenCapture capture, ICaptureZone screen)
     {
-        foreach (var light in getLights())
+        // The lights' loops capture from background threads, and the capture isn't safe to use from two at once.
+        lock (captureLock)
         {
-            if (!IsReady(light))
-                continue;
-            var (color, screenBrightness) = averages[(int)GetZone(light)];
-            var brightness = (byte)Math.Max(1, screenBrightness * BrightnessPercent / 100);
-            if (IsNoticeableChange(light, brightness, color))
-                light.SetAll(true, brightness, color, TimeSpan.Zero);
+            var started = Stopwatch.GetTimestamp();
+            capture.CaptureScreen();
+            using var _ = screen.Lock();
+            var pixels = screen.RawBuffer;
+            var (stride, width, height) = (screen.Stride, screen.Width, screen.Height);
+            (Color, byte)[] averages =
+            [
+                Average(pixels, stride, height, 0, width / 2),
+                Average(pixels, stride, height, 0, width),
+                Average(pixels, stride, height, width / 2, width),
+            ];
+            captureTotal += Stopwatch.GetElapsedTime(started);
+            captures++;
+            return averages;
         }
     }
 
@@ -155,10 +159,15 @@ sealed partial class ScreenSync
         var elapsed = Stopwatch.GetElapsedTime(lastReport);
         if (elapsed < TimeSpan.FromSeconds(1))
             return;
-        var capture = captures == 0 ? "no captures" : $"{captures / elapsed.TotalSeconds:0}/s · avg {captureTotal.TotalMilliseconds / captures:0.0} ms";
+        string capture;
+        lock (captureLock)
+        {
+            capture = captures == 0 ? "no captures" : $"{captures / elapsed.TotalSeconds:0}/s · avg {captureTotal.TotalMilliseconds / captures:0.0} ms";
+            (captureTotal, captures) = (TimeSpan.Zero, 0);
+        }
+        lastReport = Stopwatch.GetTimestamp();
         var lines = getLights().Select((l, i) => $"Light {i + 1}: {l.Stats.Take()}\n    {l.DescribeConnection()}").Prepend($"Capture: {capture}");
         Measured?.Invoke(string.Join("\n", lines));
-        (lastReport, captureTotal, captures) = (Stopwatch.GetTimestamp(), TimeSpan.Zero, 0);
     }
 
     const string BrightnessSetting = "screen-brightness";
