@@ -1,7 +1,7 @@
 using System.Diagnostics;
 using Avalonia.Media;
 
-namespace Bridgeless;
+namespace Bridgeless.Services;
 
 internal static class ColorMath
 {

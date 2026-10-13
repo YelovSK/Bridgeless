@@ -3,7 +3,9 @@ using Avalonia.Controls;
 using Avalonia.Controls.Primitives;
 using Avalonia.Interactivity;
 
-namespace Bridgeless;
+using Bridgeless.Services;
+
+namespace Bridgeless.Views;
 
 /// <summary>Controls one light, or several in lockstep.</summary>
 public partial class LightCard : UserControl

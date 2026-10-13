@@ -4,7 +4,7 @@ using System.Runtime.InteropServices;
 using Avalonia.Media;
 using ScreenCapture.NET;
 
-namespace Bridgeless;
+namespace Bridgeless.Services;
 
 public enum ScreenZone { Left, Whole, Right }
 

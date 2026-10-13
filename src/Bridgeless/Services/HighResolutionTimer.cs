@@ -2,7 +2,7 @@ using System.ComponentModel;
 using System.Runtime.InteropServices;
 using Microsoft.Win32.SafeHandles;
 
-namespace Bridgeless;
+namespace Bridgeless.Services;
 
 /// <summary>
 /// Waits with sub-millisecond precision. .NET's timers follow the system timer resolution, ~15.6 ms by default, and

@@ -4,9 +4,10 @@ using Avalonia.Controls;
 using Avalonia.Controls.Primitives;
 using Avalonia.Interactivity;
 using Avalonia.Layout;
+using Bridgeless.Services;
 using ScreenCapture.NET;
 
-namespace Bridgeless;
+namespace Bridgeless.Views;
 
 public partial class FlyoutWindow : Window
 {

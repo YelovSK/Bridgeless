@@ -1,4 +1,4 @@
-namespace Bridgeless;
+namespace Bridgeless.Services;
 
 /// <summary>Settings stored in %LocalAppData%\Bridgeless as one small file per setting, holding its value.</summary>
 internal static class Settings

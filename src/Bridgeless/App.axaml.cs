@@ -5,6 +5,8 @@ using Avalonia.Markup.Xaml;
 using Avalonia.Media;
 using Avalonia.Media.Imaging;
 using Avalonia.Threading;
+using Bridgeless.Services;
+using Bridgeless.Views;
 using Microsoft.Win32;
 
 namespace Bridgeless;
