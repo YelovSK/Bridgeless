@@ -49,11 +49,6 @@ internal sealed class ScreenSync
         _lights = lights;
         // The lights may have been changed outside screen sync since it last ran.
         _lastSent.Clear();
-        foreach (HueLight light in lights)
-        {
-            light.RequestFastConnection();
-        }
-
         _running = new CancellationTokenSource();
         _ = RunAsync(_running.Token);
     }
@@ -67,10 +62,6 @@ internal sealed class ScreenSync
 
         _running.Cancel();
         _running = null;
-        foreach (HueLight light in _lights)
-        {
-            light.ReleaseFastConnection();
-        }
     }
 
     /// <summary>Blinks the light, holding off screen updates to it meanwhile so they don't hide the blink.</summary>
@@ -129,7 +120,7 @@ internal sealed class ScreenSync
                 (Color color, byte screenBrightness) = frame.Averages[(int)Settings.GetZone(light.Id)];
                 byte brightness = (byte)Math.Max(1, screenBrightness * Settings.ScreenBrightness / 100);
                 if (IsNoticeableChange(light, color, brightness)
-                    && await light.SetAsync(new LightState(true, brightness, Xy: ColorMath.ColorToXy(color)), TimeSpan.Zero))
+                    && await light.SetAsync(new LightState(true, brightness, Xy: ColorMath.ColorToXy(color))))
                 {
                     _lastSent[light] = (color, brightness);
                     continue;

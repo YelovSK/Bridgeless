@@ -25,7 +25,7 @@ public sealed class HueLight : IDisposable
     private readonly BluetoothLEDevice _device;
     private readonly GattSession _session;
     private readonly GattCharacteristic _combined;
-    private BluetoothLEPreferredConnectionParametersRequest? _fastConnection;
+    private readonly BluetoothLEPreferredConnectionParametersRequest _fastConnection;
     private bool _writing;
     private byte[]? _pending;
 
@@ -38,6 +38,7 @@ public sealed class HueLight : IDisposable
         _device = device;
         _session = session;
         _combined = combined;
+        _fastConnection = device.RequestPreferredConnectionParameters(BluetoothLEPreferredConnectionParameters.ThroughputOptimized);
     }
 
     /// <summary>Raised on the UI thread whenever any light's <see cref="State"/> changes.</summary>
@@ -155,22 +156,21 @@ public sealed class HueLight : IDisposable
     }
 
     /// <summary>
-    /// Sends the state, letting the light fade into it over <paramref name="transition"/> (in 100 ms steps) instead of
-    /// its slow default. While a write is in flight, only the newest state is kept to send next, since sliders change
+    /// Sends the state. While a write is in flight, only the newest state is kept to send next, since sliders change
     /// far faster than the light can take writes, and each write carries the complete state anyway.
     /// </summary>
-    public void Set(LightState state, TimeSpan transition)
+    public void Set(LightState state)
     {
         State = state;
-        Send(Encode(state, transition));
+        Send(Encode(state));
     }
 
     /// <summary>Like <see cref="Set"/>, but writes right away and completes once the light confirms.</summary>
     /// <returns>Whether the light confirmed the write.</returns>
-    public Task<bool> SetAsync(LightState state, TimeSpan transition)
+    public Task<bool> SetAsync(LightState state)
     {
         State = state;
-        return WriteAsync(Encode(state, transition));
+        return WriteAsync(Encode(state));
     }
 
     /// <summary>Blinks the light twice so it can be told apart from others with the same name.</summary>
@@ -186,26 +186,10 @@ public sealed class HueLight : IDisposable
         }
     }
 
-    /// <summary>
-    /// Asks Windows for a short connection interval, which makes writes much faster at some radio power cost.
-    /// The request holds until <see cref="ReleaseFastConnection"/>.
-    /// </summary>
-    public void RequestFastConnection()
-    {
-        _fastConnection?.Dispose();
-        _fastConnection = _device.RequestPreferredConnectionParameters(BluetoothLEPreferredConnectionParameters.ThroughputOptimized);
-    }
-
-    public void ReleaseFastConnection()
-    {
-        _fastConnection?.Dispose();
-        _fastConnection = null;
-    }
-
     /// <summary>The fast-connection request's status and the connection interval Windows actually negotiated.</summary>
     public string DescribeConnection()
     {
-        string request = _fastConnection?.Status.ToString() ?? "not requested";
+        string request = _fastConnection.Status.ToString();
         try
         {
             // The interval is in units of 1.25 ms.
@@ -219,12 +203,12 @@ public sealed class HueLight : IDisposable
 
     public void Dispose()
     {
-        _fastConnection?.Dispose();
+        _fastConnection.Dispose();
         _session.Dispose();
         _device.Dispose();
     }
 
-    private byte[] Encode(LightState state, TimeSpan transition)
+    private byte[] Encode(LightState state)
     {
         List<byte> bytes = [PowerEntry, 1, (byte)(state.On ? 1 : 0), BrightnessEntry, 1, state.Brightness];
         if (state.Kelvin is { } kelvin && SupportsTemperature)
@@ -238,8 +222,8 @@ public sealed class HueLight : IDisposable
             bytes.AddRange([ColorEntry, 4, (byte)cx, (byte)(cx >> 8), (byte)cy, (byte)(cy >> 8)]);
         }
 
-        ushort steps = (ushort)(transition.TotalMilliseconds / 100);
-        bytes.AddRange([TransitionEntry, 2, (byte)steps, (byte)(steps >> 8)]);
+        // Without a transition of its own, the light fades slowly into every change.
+        bytes.AddRange([TransitionEntry, 2, 0, 0]);
         return [.. bytes];
     }
 

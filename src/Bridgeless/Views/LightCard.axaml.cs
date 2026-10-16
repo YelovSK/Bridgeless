@@ -8,8 +8,6 @@ namespace Bridgeless.Views;
 /// <summary>Controls one light, or several in lockstep.</summary>
 public partial class LightCard : UserControl
 {
-    private static readonly TimeSpan Transition = TimeSpan.FromMilliseconds(100);
-
     private readonly IReadOnlyList<HueLight> _lights;
     private readonly bool _hasTemperature, _hasColor;
     // Set while showing the lights' state in the controls, so it doesn't echo back as writes. Starts set because
@@ -125,7 +123,7 @@ public partial class LightCard : UserControl
 
     private void OnControlChanged(object? sender, RoutedEventArgs e) => SendAll();
 
-    /// <summary>Sends the whole card state on any change, so the light can fade quickly into it in one write.</summary>
+    /// <summary>Sends the whole card state on any change, so one write brings the light fully up to date.</summary>
     private void SendAll()
     {
         if (_suppressWrites)
@@ -140,7 +138,7 @@ public partial class LightCard : UserControl
             : new LightState(on, brightness, Kelvin: (int)Temperature.Value);
         foreach (HueLight light in _lights)
         {
-            light.Set(state, Transition);
+            light.Set(state);
         }
     }
 }
