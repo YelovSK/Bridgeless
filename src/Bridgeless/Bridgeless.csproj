@@ -14,12 +14,13 @@
     <!-- Needed for the unused-using analyzer (IDE0005); the XML docs themselves aren't wanted, hence CS1591 and CS1573 -->
     <GenerateDocumentationFile>true</GenerateDocumentationFile>
     <NoWarn>$(NoWarn);CS1591;CS1573</NoWarn>
+    <PublishDocumentationFile>false</PublishDocumentationFile>
   </PropertyGroup>
 
-  <!-- SkiaSharp/HarfBuzz ship their own .pdb files as native assets -->
-  <Target Name="DropNativePdbs" AfterTargets="ComputeResolvedFilesToPublishList">
+  <!-- SkiaSharp/HarfBuzz ship their own .pdb files as native assets, and ANGLE is only for GPU rendering -->
+  <Target Name="DropUnusedNativeAssets" AfterTargets="ComputeResolvedFilesToPublishList">
     <ItemGroup>
-      <ResolvedFileToPublish Remove="@(ResolvedFileToPublish)" Condition="'%(Extension)' == '.pdb'" />
+      <ResolvedFileToPublish Remove="@(ResolvedFileToPublish)" Condition="'%(Extension)' == '.pdb' Or '%(Filename)' == 'av_libglesv2'" />
     </ItemGroup>
   </Target>
 

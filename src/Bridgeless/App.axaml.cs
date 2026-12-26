@@ -37,8 +37,8 @@ public partial class App : Application
 
         var tray = new TrayIcon { Icon = CreateIcon(flyout.Lights), ToolTipText = "Hue lights", Menu = menu };
         tray.Clicked += (_, _) => flyout.Toggle();
-        // Lights change up to ~60 times a second during screen sync, and each redraw costs almost a millisecond, so
-        // the first change schedules one redraw a moment later and any changes until then ride along with it.
+        // Lights change constantly during screen sync and redrawing is slow, so the first change schedules one redraw
+        // a moment later and any changes until then ride along with it.
         bool iconRedrawPending = false;
         HueLight.AnyChanged += () =>
         {
@@ -63,7 +63,7 @@ public partial class App : Application
     /// <summary>A circle in the lights' current color, split into one vertical slice per light.</summary>
     private static WindowIcon CreateIcon(IReadOnlyList<HueLight> lights)
     {
-        var bitmap = new RenderTargetBitmap(new PixelSize(32, 32));
+        using var bitmap = new RenderTargetBitmap(new PixelSize(32, 32));
         var circle = new Rect(4, 4, 24, 24);
         using (DrawingContext context = bitmap.CreateDrawingContext())
         {
