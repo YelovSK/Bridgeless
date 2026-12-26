@@ -23,19 +23,21 @@ public sealed class HueLight : IDisposable
     private const byte PowerEntry = 0x01, BrightnessEntry = 0x02, TemperatureEntry = 0x03, ColorEntry = 0x04, TransitionEntry = 0x05;
 
     private readonly BluetoothLEDevice _device;
+    private readonly GattDeviceService _service;
     private readonly GattSession _session;
     private readonly GattCharacteristic _combined;
     private readonly BluetoothLEPreferredConnectionParametersRequest _fastConnection;
     private bool _writing;
     private byte[]? _pending;
 
-    private HueLight(string name, BluetoothLEDevice device, GattSession session, GattCharacteristic combined, bool supportsTemperature, bool supportsColor)
+    private HueLight(string name, BluetoothLEDevice device, GattDeviceService service, GattSession session, GattCharacteristic combined, bool supportsTemperature, bool supportsColor)
     {
         Name = name;
         Id = device.BluetoothAddress.ToString("X12");
         SupportsTemperature = supportsTemperature;
         SupportsColor = supportsColor;
         _device = device;
+        _service = service;
         _session = session;
         _combined = combined;
         _fastConnection = device.RequestPreferredConnectionParameters(BluetoothLEPreferredConnectionParameters.ThroughputOptimized);
@@ -64,6 +66,11 @@ public sealed class HueLight : IDisposable
         get;
         private set
         {
+            if (field == value)
+            {
+                return;
+            }
+
             field = value;
             AnyChanged?.Invoke();
         }
@@ -94,45 +101,55 @@ public sealed class HueLight : IDisposable
     public static async Task<List<HueLight>> FindPairedAsync()
     {
         DeviceInformationCollection infos = await DeviceInformation.FindAllAsync(BluetoothLEDevice.GetDeviceSelectorFromPairingState(true));
-        var lights = new List<HueLight>();
-        foreach (DeviceInformation info in infos)
-        {
-            if (await TryOpenAsync(info) is { } light)
-            {
-                lights.Add(light);
-            }
-        }
-
-        return lights;
+        HueLight?[] lights = await Task.WhenAll(infos.Select(TryOpenAsync));
+        return [.. lights.OfType<HueLight>()];
     }
 
+    /// <returns>null if the device isn't a Hue light, or can't be opened, e.g. because Bluetooth is off.</returns>
     private static async Task<HueLight?> TryOpenAsync(DeviceInformation info)
     {
-        BluetoothLEDevice device = await BluetoothLEDevice.FromIdAsync(info.Id);
-        if (device == null)
+        BluetoothLEDevice? device = null;
+        GattDeviceService? service = null;
+        HueLight? light = null;
+        try
+        {
+            device = await BluetoothLEDevice.FromIdAsync(info.Id);
+            if (device == null)
+            {
+                return null;
+            }
+
+            // Uses the GATT cache Windows fills at pairing, so a light paired but never connected won't show up.
+            GattDeviceServicesResult services = await device.GetGattServicesForUuidAsync(LightService);
+            service = services.Status == GattCommunicationStatus.Success ? services.Services.FirstOrDefault() : null;
+            if (service == null)
+            {
+                return null;
+            }
+
+            GattCharacteristicsResult characteristics = await service.GetCharacteristicsAsync();
+            var chars = characteristics.Characteristics.ToDictionary(c => c.Uuid);
+            if (!chars.TryGetValue(CombinedChar, out GattCharacteristic? combined))
+            {
+                return null;
+            }
+
+            GattSession session = await GattSession.FromDeviceIdAsync(device.BluetoothDeviceId);
+            session.MaintainConnection = true;
+            return light = new HueLight(info.Name, device, service, session, combined, chars.ContainsKey(TemperatureChar), chars.ContainsKey(ColorChar));
+        }
+        catch (COMException)
         {
             return null;
         }
-
-        // Uses the GATT cache Windows fills at pairing, so a light paired but never connected won't show up.
-        GattDeviceServicesResult services = await device.GetGattServicesForUuidAsync(LightService);
-        if (services.Status != GattCommunicationStatus.Success || services.Services.Count == 0)
+        finally
         {
-            device.Dispose();
-            return null;
+            if (light == null)
+            {
+                service?.Dispose();
+                device?.Dispose();
+            }
         }
-
-        GattCharacteristicsResult characteristics = await services.Services[0].GetCharacteristicsAsync();
-        var chars = characteristics.Characteristics.ToDictionary(c => c.Uuid);
-        if (!chars.TryGetValue(CombinedChar, out GattCharacteristic? combined))
-        {
-            device.Dispose();
-            return null;
-        }
-
-        GattSession session = await GattSession.FromDeviceIdAsync(device.BluetoothDeviceId);
-        session.MaintainConnection = true;
-        return new HueLight(info.Name, device, session, combined, chars.ContainsKey(TemperatureChar), chars.ContainsKey(ColorChar));
     }
 
     public async Task<LightState?> ReadStateAsync()
@@ -205,26 +222,33 @@ public sealed class HueLight : IDisposable
     {
         _fastConnection.Dispose();
         _session.Dispose();
+        // Windows keeps the connection open for as long as the service isn't disposed too.
+        _service.Dispose();
         _device.Dispose();
     }
 
     private byte[] Encode(LightState state)
     {
-        List<byte> bytes = [PowerEntry, 1, (byte)(state.On ? 1 : 0), BrightnessEntry, 1, state.Brightness];
+        byte[] color = [];
         if (state.Kelvin is { } kelvin && SupportsTemperature)
         {
             ushort mired = (ushort)(1_000_000 / kelvin);
-            bytes.AddRange([TemperatureEntry, 2, (byte)mired, (byte)(mired >> 8)]);
+            color = [TemperatureEntry, 2, (byte)mired, (byte)(mired >> 8)];
         }
         else if (state.Xy is var (x, y) && SupportsColor)
         {
             (ushort cx, ushort cy) = ((ushort)(x * 0xFFFF), (ushort)(y * 0xFFFF));
-            bytes.AddRange([ColorEntry, 4, (byte)cx, (byte)(cx >> 8), (byte)cy, (byte)(cy >> 8)]);
+            color = [ColorEntry, 4, (byte)cx, (byte)(cx >> 8), (byte)cy, (byte)(cy >> 8)];
         }
 
-        // Without a transition of its own, the light fades slowly into every change.
-        bytes.AddRange([TransitionEntry, 2, 0, 0]);
-        return [.. bytes];
+        return
+        [
+            PowerEntry, 1, (byte)(state.On ? 1 : 0),
+            BrightnessEntry, 1, state.Brightness,
+            .. color,
+            // Without a transition of its own, the light fades slowly into every change.
+            TransitionEntry, 2, 0, 0,
+        ];
     }
 
     /// <summary>Parses the entries the light reports; ones it doesn't know, like effects, are skipped.</summary>
