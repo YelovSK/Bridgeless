@@ -86,8 +86,15 @@ public partial class FlyoutWindow : Window
         Status.Text = "Looking for paired Hue lights…";
         Status.IsVisible = true;
 
-        _lights = await HueLight.FindPairedAsync();
-        _scanning = false;
+        try
+        {
+            _lights = await HueLight.FindPairedAsync();
+        }
+        finally
+        {
+            _scanning = false;
+        }
+
         Mode.IsVisible = _lights.Count > 0;
         TogetherRow.IsVisible = _lights.Count > 1;
         BuildDisplayPicker();
