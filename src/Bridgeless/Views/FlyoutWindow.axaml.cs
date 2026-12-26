@@ -74,13 +74,7 @@ public partial class FlyoutWindow : Window
 
         _scanning = true;
         // Screen sync works on a fixed set of lights, so it restarts with the new ones.
-        _screenSync.Stop();
-        foreach (HueLight light in _lights)
-        {
-            light.Dispose();
-        }
-
-        _lights = [];
+        ReleaseLights();
         Cards.Children.Clear();
         Zones.Children.Clear();
         Status.Text = "Looking for paired Hue lights…";
@@ -113,6 +107,17 @@ public partial class FlyoutWindow : Window
         await RebuildCardsAsync();
     }
 
+    public void ReleaseLights()
+    {
+        _screenSync.Stop();
+        foreach (HueLight light in _lights)
+        {
+            light.Dispose();
+        }
+
+        _lights = [];
+    }
+
     public void Toggle()
     {
         // Clicking the tray icon deactivates the flyout first, so without this the click would just reopen it.
@@ -139,6 +144,14 @@ public partial class FlyoutWindow : Window
         ScreenPanel.IsVisible = IsScreenMode;
         if (IsScreenMode && _lights.Count > 0)
         {
+            if (!_screenSync.IsRunning)
+            {
+                foreach (LightCard card in LightCards)
+                {
+                    card.Save();
+                }
+            }
+
             _screenSync.Start(_lights);
         }
         else if (_screenSync.IsRunning)

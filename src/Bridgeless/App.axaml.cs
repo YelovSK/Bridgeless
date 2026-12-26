@@ -29,7 +29,11 @@ public partial class App : Application
         // Set IsChecked from the result rather than toggling it, in case the menu already toggled it on click.
         startup.Click += (_, _) => startup.IsChecked = Settings.StartWithWindows = !Settings.StartWithWindows;
         var exit = new NativeMenuItem("Exit");
-        exit.Click += (_, _) => ((IClassicDesktopStyleApplicationLifetime)ApplicationLifetime!).Shutdown();
+        exit.Click += (_, _) =>
+        {
+            flyout.ReleaseLights();
+            ((IClassicDesktopStyleApplicationLifetime)ApplicationLifetime!).Shutdown();
+        };
         var menu = new NativeMenu();
         menu.Items.Add(rescan);
         menu.Items.Add(startup);

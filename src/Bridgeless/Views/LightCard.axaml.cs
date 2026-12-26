@@ -36,6 +36,8 @@ public partial class LightCard : UserControl
         {
             Show(known);
         }
+
+        Power.IsEnabled = Controls.IsEnabled = false;
     }
 
     private bool ColorMode => Mode.SelectedIndex == 1;
@@ -60,16 +62,33 @@ public partial class LightCard : UserControl
         }
     }
 
-    /// <summary>Sends the card's own settings back to its lights, to take over again after screen sync.</summary>
-    public Task RestoreAsync()
+    /// <summary>Remembers the card's settings before screen sync takes over the lights.</summary>
+    public void Save()
     {
+        if (_state != null)
+        {
+            foreach (HueLight light in _lights)
+            {
+                Settings.SetManualState(light.Id, _state);
+            }
+        }
+    }
+
+    /// <summary>Sends the card's own settings back to its lights, to take over again after screen sync.</summary>
+    public async Task RestoreAsync()
+    {
+        _state ??= Settings.GetManualState(_lights[0].Id);
         if (_state == null)
         {
-            return RefreshAsync();
+            await RefreshAsync();
+            // The lights still show screen colors, each its own and not all possible with the sliders.
+            SendColor();
+            return;
         }
 
+        Show(_state);
+        Power.IsEnabled = Controls.IsEnabled = true;
         Send(_state);
-        return Task.CompletedTask;
     }
 
     protected override void OnAttachedToVisualTree(VisualTreeAttachmentEventArgs e)

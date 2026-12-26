@@ -20,6 +20,8 @@ public sealed class HueLight : IDisposable
     private static readonly Guid ColorChar = Guid.Parse("932c32bd-0005-47a2-835a-a8d455b859dd");
     private static readonly Guid CombinedChar = Guid.Parse("932c32bd-0007-47a2-835a-a8d455b859dd");
 
+    private const int MaxWriteAttempts = 3;
+
     private const byte PowerEntry = 0x01, BrightnessEntry = 0x02, TemperatureEntry = 0x03, ColorEntry = 0x04, TransitionEntry = 0x05;
 
     private readonly BluetoothLEDevice _device;
@@ -127,6 +129,8 @@ public sealed class HueLight : IDisposable
                 return null;
             }
 
+            // Windows keeps the lights reserved for a while after a process dies, which would lock out the next one.
+            await service.OpenAsync(GattSharingMode.SharedReadAndWrite);
             GattCharacteristicsResult characteristics = await service.GetCharacteristicsAsync();
             var chars = characteristics.Characteristics.ToDictionary(c => c.Uuid);
             if (!chars.TryGetValue(CombinedChar, out GattCharacteristic? combined))
@@ -138,7 +142,7 @@ public sealed class HueLight : IDisposable
             session.MaintainConnection = true;
             return light = new HueLight(info.Name, device, service, session, combined, chars.ContainsKey(TemperatureChar), chars.ContainsKey(ColorChar));
         }
-        catch (COMException)
+        catch (Exception e) when (IsBluetoothFailure(e))
         {
             return null;
         }
@@ -165,7 +169,7 @@ public sealed class HueLight : IDisposable
 
             return State = state;
         }
-        catch (Exception e) when (e is COMException or ObjectDisposedException)
+        catch (Exception e) when (IsBluetoothFailure(e))
         {
             Reachable = false;
             return null;
@@ -212,7 +216,7 @@ public sealed class HueLight : IDisposable
             // The interval is in units of 1.25 ms.
             return $"fast: {request} · interval {_device.GetConnectionParameters().ConnectionInterval * 1.25:0.#} ms";
         }
-        catch (COMException)
+        catch (Exception e) when (IsBluetoothFailure(e))
         {
             return $"fast: {request} · interval unknown";
         }
@@ -226,6 +230,10 @@ public sealed class HueLight : IDisposable
         _service.Dispose();
         _device.Dispose();
     }
+
+    /// <summary>Windows reports a lost connection as any of these, including a cancellation nobody asked for.</summary>
+    private static bool IsBluetoothFailure(Exception e) =>
+        e is COMException or ObjectDisposedException or OperationCanceledException;
 
     private byte[] Encode(LightState state)
     {
@@ -300,15 +308,24 @@ public sealed class HueLight : IDisposable
         _writing = true;
         try
         {
-            while (await WriteAsync(value) && _pending is { } next)
+            // Retries because the controls already show the new state, but not forever: the light may be unreachable.
+            int attemptsLeft = MaxWriteAttempts;
+            while (attemptsLeft > 0)
             {
-                _pending = null;
-                value = next;
+                bool sent = await WriteAsync(value);
+                attemptsLeft = sent ? MaxWriteAttempts : attemptsLeft - 1;
+                if (_pending != null)
+                {
+                    (value, _pending) = (_pending, null);
+                }
+                else if (sent)
+                {
+                    break;
+                }
             }
         }
         finally
         {
-            // After a failed write, a value still waiting is dropped rather than retried into an unreachable light.
             _pending = null;
             _writing = false;
         }
@@ -327,7 +344,7 @@ public sealed class HueLight : IDisposable
                 Stats.Add(Stopwatch.GetElapsedTime(started));
             }
         }
-        catch (Exception e) when (e is COMException or ObjectDisposedException)
+        catch (Exception e) when (IsBluetoothFailure(e))
         {
             Reachable = false;
         }

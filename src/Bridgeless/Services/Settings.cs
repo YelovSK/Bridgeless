@@ -1,3 +1,4 @@
+using System.Globalization;
 using Microsoft.Win32;
 
 namespace Bridgeless.Services;
@@ -67,6 +68,27 @@ internal static class Settings
     {
         Zones[lightId] = zone;
         Write($"zone-{lightId}", zone.ToString());
+    }
+
+    /// <summary>What Manual mode last set the light to, for returning to it after Screen mode; null if unknown.</summary>
+    public static LightState? GetManualState(string lightId)
+    {
+        string[] parts = Read($"manual-{lightId}")?.Split(' ') ?? [];
+        return parts switch
+        {
+            [var on, var level, var kelvin] when bool.TryParse(on, out bool o) && byte.TryParse(level, out byte b)
+                && int.TryParse(kelvin, out int k) && k > 0 => new LightState(o, b, Kelvin: k),
+            [var on, var level, var cx, var cy] when bool.TryParse(on, out bool o) && byte.TryParse(level, out byte b)
+                && double.TryParse(cx, CultureInfo.InvariantCulture, out double x)
+                && double.TryParse(cy, CultureInfo.InvariantCulture, out double y) => new LightState(o, b, Xy: (x, y)),
+            _ => null,
+        };
+    }
+
+    public static void SetManualState(string lightId, LightState state)
+    {
+        string color = state.Xy is var (x, y) ? string.Create(CultureInfo.InvariantCulture, $"{x} {y}") : $"{state.Kelvin}";
+        Write($"manual-{lightId}", $"{state.On} {state.Brightness} {color}");
     }
 
     /// <summary>Stored in the registry's Run key as the exe's current path, so moving the exe means setting it again.</summary>
