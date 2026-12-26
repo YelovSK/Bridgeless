@@ -1,0 +1,92 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Screen sync test</title>
+<style>
+  html, body { height: 100%; margin: 0; }
+  body { font: 15px "Segoe UI", sans-serif; }
+  #panel {
+    position: fixed; left: 50%; bottom: 32px; transform: translateX(-50%);
+    display: flex; gap: 16px; align-items: center; padding: 12px 18px;
+    color: #fff; background: #000c; border-radius: 10px; white-space: nowrap;
+  }
+  #panel label { display: flex; gap: 6px; align-items: center; }
+  #time { width: 3.5em; }
+  button { font: inherit; }
+  body.idle { cursor: none; }
+  body.idle #panel { visibility: hidden; }
+</style>
+</head>
+<body>
+<div id="panel">
+  <label><input type="radio" name="mode" value="smooth" checked> Smooth</label>
+  <label><input type="radio" name="mode" value="jump"> Jumps</label>
+  <label><span id="speedLabel"></span> <input type="range" id="speed" min="0.5" max="10" step="0.5"></label>
+  <span id="time"></span>
+  <button id="pause">Pause</button>
+  <button id="fullscreen">Fullscreen</button>
+</div>
+<script>
+  const $ = id => document.getElementById(id);
+  // Neighbors are far apart in hue, so every jump is obvious.
+  const jumpHues = [0, 120, 240, 60, 300, 180];
+  // Seconds per full color cycle, and per jump.
+  const seconds = { smooth: 6, jump: 1.5 };
+  let mode = "smooth", paused = false, position = 0, last = performance.now(), idleTimer;
+
+  function showSpeed() {
+    $("speedLabel").textContent = mode === "smooth" ? "Cycle" : "Every";
+    $("speed").value = seconds[mode];
+    $("time").textContent = seconds[mode] + " s";
+  }
+
+  function setMode(next) {
+    mode = next;
+    position = 0;
+    document.querySelector(`[value=${mode}]`).checked = true;
+    showSpeed();
+  }
+
+  function setPaused(next) {
+    paused = next;
+    $("pause").textContent = paused ? "Resume" : "Pause";
+  }
+
+  function toggleFullscreen() {
+    document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen();
+  }
+
+  // The panel would tint the screen average, so it hides once the mouse rests.
+  function wake() {
+    document.body.classList.remove("idle");
+    clearTimeout(idleTimer);
+    idleTimer = setTimeout(() => document.body.classList.add("idle"), 2000);
+  }
+
+  function frame(now) {
+    if (!paused) position += (now - last) / 1000 / seconds[mode];
+    last = now;
+    const hue = mode === "smooth" ? position * 360 % 360 : jumpHues[Math.floor(position) % jumpHues.length];
+    document.body.style.background = `hsl(${hue} 100% 50%)`;
+    requestAnimationFrame(frame);
+  }
+
+  document.querySelectorAll("[name=mode]").forEach(r => r.onchange = () => setMode(r.value));
+  $("speed").oninput = e => { seconds[mode] = +e.target.value; showSpeed(); };
+  $("pause").onclick = () => setPaused(!paused);
+  $("fullscreen").onclick = toggleFullscreen;
+  onmousemove = wake;
+  onkeydown = e => {
+    if (e.key === " ") { e.preventDefault(); setPaused(!paused); }
+    if (e.key === "m") setMode(mode === "smooth" ? "jump" : "smooth");
+    if (e.key === "f") toggleFullscreen();
+  };
+
+  const wanted = new URLSearchParams(location.search).get("mode");
+  setMode(wanted === "jump" ? "jump" : "smooth");
+  wake();
+  requestAnimationFrame(frame);
+</script>
+</body>
+</html>
