@@ -4,8 +4,8 @@ using Avalonia.Controls;
 using Avalonia.Controls.Primitives;
 using Avalonia.Interactivity;
 using Avalonia.Layout;
+using Avalonia.Threading;
 using Bridgeless.Services;
-using ScreenCapture.NET;
 
 namespace Bridgeless.Views;
 
@@ -13,15 +13,16 @@ public partial class FlyoutWindow : Window
 {
     private const int ScreenGap = 12;
     private readonly ScreenSync _screenSync = new();
+    private readonly DispatcherTimer _statsTimer = new() { Interval = TimeSpan.FromSeconds(1) };
     private List<HueLight> _lights = [];
-    private List<Display> _displays = [];
+    private IReadOnlyList<Display> _displays = [];
     private bool _buildingDisplayPicker;
     private DateTime _hiddenAt;
 
     public FlyoutWindow()
     {
         InitializeComponent();
-        _screenSync.Measured += stats => ScreenStats.Text = stats;
+        _statsTimer.Tick += (_, _) => ScreenStats.Text = _screenSync.TakeStats();
 
         Mode.SelectedIndex = Settings.ScreenMode ? 1 : 0;
         Mode.SelectionChanged += (_, _) =>
@@ -48,6 +49,12 @@ public partial class FlyoutWindow : Window
             {
                 PlaceNearTaskbar();
             }
+        };
+        // Connecting, removing or rearranging monitors can change which one screen sync should follow.
+        Screens.Changed += (_, _) =>
+        {
+            BuildDisplayPicker();
+            ApplyMode();
         };
     }
 
@@ -115,11 +122,6 @@ public partial class FlyoutWindow : Window
         ScreenPanel.IsVisible = IsScreenMode;
         if (IsScreenMode && _lights.Count > 0)
         {
-            if (!_screenSync.IsRunning)
-            {
-                ScreenStats.Text = "Measuring…";
-            }
-
             _screenSync.Start(_lights);
         }
         else if (_screenSync.IsRunning)
@@ -127,25 +129,41 @@ public partial class FlyoutWindow : Window
             _screenSync.Stop();
             _ = Task.WhenAll(LightCards.Select(card => card.RestoreAsync()));
         }
+
+        UpdateStatsTimer();
+    }
+
+    /// <summary>Stats are only collected while they can be seen.</summary>
+    private void UpdateStatsTimer()
+    {
+        bool show = IsVisible && _screenSync.IsRunning;
+        if (show && !_statsTimer.IsEnabled)
+        {
+            ScreenStats.Text = "Measuring…";
+            // Starts the first interval now, rather than when the flyout was last open.
+            _screenSync.TakeStats();
+        }
+
+        _statsTimer.IsEnabled = show;
     }
 
     /// <summary>Lets screen sync follow another monitor; only shown when there's more than one.</summary>
     private void BuildDisplayPicker()
     {
         _buildingDisplayPicker = true;
-        _displays = [.. Displays.All()];
+        _displays = Displays.All();
         DisplayRow.IsVisible = _displays.Count > 1;
-        Display primary = Displays.Resolve(_displays, null);
-        DisplayPicker.ItemsSource = _displays.Select(d => DisplayLabel(d, primary)).ToList();
-        DisplayPicker.SelectedIndex = _displays.IndexOf(Displays.Resolve(_displays, Settings.Display));
+        DisplayPicker.ItemsSource = _displays.Select(DisplayLabel).ToList();
+        Display? followed = Displays.Resolve(_displays, Settings.Display);
+        DisplayPicker.SelectedIndex = _displays.TakeWhile(d => d != followed).Count();
         _buildingDisplayPicker = false;
     }
 
     /// <summary>Windows numbers displays in their device names, like \\.\DISPLAY2, so that becomes "2".</summary>
-    private static string DisplayLabel(Display display, Display primary)
+    private static string DisplayLabel(Display display)
     {
         string number = display.DeviceName.Replace(@"\\.\DISPLAY", "");
-        return display == primary ? $"{number} (main)" : number;
+        return display.IsPrimary ? $"{number} (main)" : number;
     }
 
     private void OnDisplayPicked(object? sender, SelectionChangedEventArgs e)
@@ -154,6 +172,7 @@ public partial class FlyoutWindow : Window
         if (!_buildingDisplayPicker && DisplayPicker.SelectedIndex >= 0)
         {
             Settings.Display = _displays[DisplayPicker.SelectedIndex].DeviceName;
+            ApplyMode();
         }
     }
 
@@ -198,6 +217,15 @@ public partial class FlyoutWindow : Window
         if (!IsScreenMode)
         {
             await RefreshCardsAsync();
+        }
+    }
+
+    protected override void OnPropertyChanged(AvaloniaPropertyChangedEventArgs change)
+    {
+        base.OnPropertyChanged(change);
+        if (change.Property == IsVisibleProperty)
+        {
+            UpdateStatsTimer();
         }
     }
 

@@ -1,65 +1,71 @@
-using System.Runtime.CompilerServices;
-using System.Runtime.InteropServices;
-using ScreenCapture.NET;
+using Vortice.DXGI;
 
 namespace Bridgeless.Services;
 
+/// <param name="DeviceName">Windows' name for the display, like \\.\DISPLAY2.</param>
+internal sealed record Display(string DeviceName, bool IsPrimary);
+
 /// <summary>The monitors screen sync can follow.</summary>
-internal static partial class Displays
+internal static class Displays
 {
     public static IReadOnlyList<Display> All()
     {
-        using var service = new DX11ScreenCaptureService();
-        return All(service);
-    }
-
-    public static IReadOnlyList<Display> All(DX11ScreenCaptureService service) =>
-        [.. service.GetGraphicsCards().SelectMany(service.GetDisplays)];
-
-    /// <summary>The display with the given name, else the primary one, e.g. after the chosen monitor was unplugged.</summary>
-    public static Display Resolve(IReadOnlyList<Display> displays, string? name)
-    {
-        string? primary = PrimaryDeviceName();
-        Display fallback = displays.FirstOrDefault(d => d.DeviceName == primary, displays[0]);
-        return displays.FirstOrDefault(d => d.DeviceName == name, fallback);
-    }
-
-    /// <summary>Device name of the primary display, which always contains the desktop origin.</summary>
-    private static string? PrimaryDeviceName()
-    {
-        const uint MONITOR_DEFAULTTOPRIMARY = 1;
-        var info = new MonitorInfoEx { Size = Marshal.SizeOf<MonitorInfoEx>() };
-        if (!GetMonitorInfoW(MonitorFromPoint(new Point(0, 0), MONITOR_DEFAULTTOPRIMARY), ref info))
+        var displays = new List<Display>();
+        foreach (IDXGIOutput output in Outputs())
         {
-            return null;
+            using (output)
+            {
+                displays.Add(Describe(output));
+            }
         }
 
-        ReadOnlySpan<ushort> device = info.Device;
-        ReadOnlySpan<char> name = MemoryMarshal.Cast<ushort, char>(device);
-        return new string(name[..name.IndexOf('\0')]);
+        return displays;
     }
 
-    private struct Rect { public int Left, Top, Right, Bottom; }
+    /// <summary>The display with the given name, else the primary one, e.g. after the chosen monitor was unplugged.</summary>
+    /// <returns>null when no display is connected.</returns>
+    public static Display? Resolve(IReadOnlyList<Display> displays, string? name) =>
+        displays.FirstOrDefault(d => d.DeviceName == name)
+        ?? displays.FirstOrDefault(d => d.IsPrimary)
+        ?? displays.FirstOrDefault();
 
-    [StructLayout(LayoutKind.Sequential)]
-    private struct MonitorInfoEx
+    /// <summary>Opens the display <see cref="Resolve"/> picks for the given name; the caller disposes it.</summary>
+    public static IDXGIOutput1 Open(string? name)
     {
-        public int Size;
-        public Rect Monitor, Work;
-        public int Flags;
-        public DeviceNameBuffer Device;
+        Display? display = Resolve(All(), name);
+        foreach (IDXGIOutput output in Outputs())
+        {
+            using (output)
+            {
+                if (output.Description.DeviceName == display?.DeviceName)
+                {
+                    return output.QueryInterface<IDXGIOutput1>();
+                }
+            }
+        }
+
+        throw new InvalidOperationException("No display is connected.");
     }
 
-    // ushort rather than char keeps the struct blittable, so it marshals without runtime-generated code.
-    [InlineArray(32)]
-    private struct DeviceNameBuffer { private ushort _first; }
+    private static Display Describe(IDXGIOutput output)
+    {
+        OutputDescription description = output.Description;
+        // The primary display is by definition the one at the desktop's origin.
+        return new Display(description.DeviceName, description.DesktopCoordinates is { Left: 0, Top: 0 });
+    }
 
-    private readonly record struct Point(int X, int Y);
-
-    [LibraryImport("user32.dll")]
-    private static partial nint MonitorFromPoint(Point point, uint flags);
-
-    [LibraryImport("user32.dll")]
-    [return: MarshalAs(UnmanagedType.Bool)]
-    private static partial bool GetMonitorInfoW(nint monitor, ref MonitorInfoEx info);
+    private static IEnumerable<IDXGIOutput> Outputs()
+    {
+        using IDXGIFactory1 factory = DXGI.CreateDXGIFactory1<IDXGIFactory1>();
+        for (uint a = 0; factory.EnumAdapters1(a, out IDXGIAdapter1 adapter).Success; a++)
+        {
+            using (adapter)
+            {
+                for (uint o = 0; adapter.EnumOutputs(o, out IDXGIOutput output).Success; o++)
+                {
+                    yield return output;
+                }
+            }
+        }
+    }
 }

@@ -56,7 +56,7 @@ public sealed class HueLight : IDisposable
 
     public bool SupportsColor { get; }
 
-    public WriteStats Stats { get; } = new();
+    public TimingStats Stats { get; } = new();
 
     /// <summary>Last state read from or sent to the light; null until the first successful read.</summary>
     public LightState? State
@@ -269,11 +269,6 @@ public sealed class HueLight : IDisposable
     {
         if (_writing)
         {
-            if (_pending != null)
-            {
-                Stats.Dropped++;
-            }
-
             _pending = value;
             return;
         }
@@ -302,8 +297,11 @@ public sealed class HueLight : IDisposable
         try
         {
             GattCommunicationStatus status = await _combined.WriteValueAsync(value.AsBuffer());
-            Stats.Add(Stopwatch.GetElapsedTime(started));
             Reachable = status == GattCommunicationStatus.Success;
+            if (Reachable == true)
+            {
+                Stats.Add(Stopwatch.GetElapsedTime(started));
+            }
         }
         catch (Exception e) when (e is COMException or ObjectDisposedException)
         {

@@ -1,134 +1,128 @@
-using System.Diagnostics;
 using System.Text;
 using Avalonia.Media;
-using ScreenCapture.NET;
 
 namespace Bridgeless.Services;
 
 /// <summary>
-/// Sets each light to the average color of its zone of the screen. Every light runs its own loop: capture, and if the
-/// color changed noticeably, send it and wait for the light's confirmation, so the light sets the pace and always
-/// gets the newest frame it can take.
+/// Sets each light to the average color of its zone of the screen. Every light runs its own loop: get a frame, and if
+/// the color changed noticeably, send it and wait for the light's confirmation, so the light sets the pace and always
+/// gets the newest frame it can take. Only used from the UI thread.
 /// </summary>
 internal sealed class ScreenSync
 {
-    // How long a light's loop waits when there was nothing worth sending; this bounds how late a change gets picked up.
-    private static readonly TimeSpan IdleInterval = TimeSpan.FromMilliseconds(5);
+    // How long to leave a display that can't be captured, or a light that can't be reached, alone.
+    private static readonly TimeSpan RetryInterval = TimeSpan.FromMilliseconds(500);
 
-    // The GPU halves the image this many times before it's copied back: 80×45 at 1440p, plenty for averages.
-    private const int DownscaleLevel = 5;
-
-    // What screen sync last sent each light, to skip frames that wouldn't visibly change it.
-    private readonly Dictionary<HueLight, (Color Color, byte Brightness)> _lastSent = [];
+    private readonly Dictionary<HueLight, Task> _blinks = [];
     private IReadOnlyList<HueLight> _lights = [];
     private CancellationTokenSource? _running;
-    private HueLight? _identifying;
-    private long _lastReport = Stopwatch.GetTimestamp();
-    private TimeSpan _captureTotal;
-    private int _captures;
-
-    // The capture shared by all lights' loops for the display being followed; see NextFrameAsync.
-    private IScreenCapture? _capture;
-    private ICaptureZone? _screen;
-    private Frame _latest;
-    private Task<Frame>? _capturing;
-
-    /// <summary>Raised about once a second with capture and per-light write timings.</summary>
-    public event Action<string>? Measured;
+    private Task _run = Task.CompletedTask;
+    private FrameSource? _frames;
 
     public bool IsRunning => _running != null;
 
-    /// <summary>Starts syncing the given lights; call from the UI thread, where the lights must be used.</summary>
+    /// <summary>Starts syncing the given lights to the display chosen in the settings, replacing any sync already running.</summary>
     public void Start(IReadOnlyList<HueLight> lights)
     {
-        if (IsRunning)
-        {
-            return;
-        }
-
+        Stop();
         _lights = lights;
-        // The lights may have been changed outside screen sync since it last ran.
-        _lastSent.Clear();
         _running = new CancellationTokenSource();
-        _ = RunAsync(_running.Token);
+        _run = RunAsync(_run, lights, _running.Token);
     }
 
     public void Stop()
     {
-        if (_running == null)
-        {
-            return;
-        }
-
-        _running.Cancel();
+        _running?.Cancel();
         _running = null;
     }
 
     /// <summary>Blinks the light, holding off screen updates to it meanwhile so they don't hide the blink.</summary>
     public async Task IdentifyAsync(HueLight light)
     {
-        _identifying = light;
-        await light.BlinkAsync();
-        _identifying = null;
+        if (_blinks.ContainsKey(light))
+        {
+            return;
+        }
+
+        Task blink = _blinks[light] = light.BlinkAsync();
+        await blink;
+        _blinks.Remove(light);
     }
 
-    private async Task RunAsync(CancellationToken token)
+    /// <summary>Capture and per-light write timings since the last call.</summary>
+    public string TakeStats()
     {
-        using var service = new DX11ScreenCaptureService();
-        try
+        var report = new StringBuilder($"Capture: {_frames?.Stats.Take() ?? "unavailable"}");
+        for (int i = 0; i < _lights.Count; i++)
         {
-            // Each pass follows one display, until the user picks another.
-            while (true)
+            report.Append($"\nLight {i + 1}: {_lights[i].Stats.Take()}");
+            report.Append($"\n    {_lights[i].DescribeConnection()}");
+        }
+
+        return report.ToString();
+    }
+
+    private async Task RunAsync(Task previous, IReadOnlyList<HueLight> lights, CancellationToken token)
+    {
+        // Windows refuses to duplicate a display twice from one process.
+        await previous;
+        while (!token.IsCancellationRequested)
+        {
+            try
             {
                 string? displayName = Settings.Display;
-                Display display = Displays.Resolve(Displays.All(service), displayName);
-                DX11ScreenCapture capture = service.GetScreenCapture(display);
-                // A capture waits for the screen to change, up to this long; short, so stopping or switching displays
-                // doesn't hang on an unchanging screen.
-                capture.Timeout = 100;
-                CaptureZone<HPPH.ColorBGRA> screen = capture.RegisterCaptureZone(0, 0, display.Width, display.Height, DownscaleLevel);
-                (_capture, _screen, _latest) = (capture, screen, new Frame(0, []));
-                try
-                {
-                    Task SyncLight(HueLight light) => SyncLightAsync(light, displayName, token);
-                    await Task.WhenAll(_lights.Select(SyncLight));
-                }
-                finally
-                {
-                    // The service keeps one capture per display, so a later switch back reuses it without this zone.
-                    capture.UnregisterCaptureZone(screen);
-                }
+                using FrameSource frames = await Task.Run(() => new FrameSource(displayName), token);
+                _frames = frames;
+                await Task.WhenAll(lights.Select(light => SyncLightAsync(light, frames, token)));
             }
-        }
-        catch (OperationCanceledException)
-        {
+            catch (OperationCanceledException)
+            {
+            }
+            catch (Exception)
+            {
+                // Losing the display is routine (see DesktopCapture), and it usually comes back.
+                await Task.Delay(RetryInterval, token).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing | ConfigureAwaitOptions.ContinueOnCapturedContext);
+            }
+            finally
+            {
+                _frames = null;
+            }
         }
     }
 
-    private async Task SyncLightAsync(HueLight light, string? displayName, CancellationToken token)
+    private async Task SyncLightAsync(HueLight light, FrameSource frames, CancellationToken token)
     {
-        using var timer = new HighResolutionTimer();
+        ZoneColor? sent = null;
         int seen = 0;
-        while (Settings.Display == displayName)
+        while (true)
         {
+            Frame? frame = await frames.NextAsync(seen);
             token.ThrowIfCancellationRequested();
-            Report();
-            if (light != _identifying)
+            if (frame == null)
             {
-                Frame frame = await NextFrameAsync(seen);
-                seen = frame.Number;
-                (Color color, byte screenBrightness) = frame.Averages[(int)Settings.GetZone(light.Id)];
-                byte brightness = (byte)Math.Max(1, screenBrightness * Settings.ScreenBrightness / 100);
-                if (IsNoticeableChange(light, color, brightness)
-                    && await light.SetAsync(new LightState(true, brightness, Xy: ColorMath.ColorToXy(color))))
-                {
-                    _lastSent[light] = (color, brightness);
-                    continue;
-                }
+                continue;
             }
 
-            // Nothing sent (or the write failed), so wait a moment rather than capturing again straight away.
-            await timer.DelayAsync(IdleInterval, token);
+            if (_blinks.TryGetValue(light, out Task? blink))
+            {
+                await blink;
+                continue;
+            }
+
+            ZoneColor target = frame.Colors[Settings.GetZone(light.Id)];
+            target = target with { Brightness = (byte)Math.Max(1, target.Brightness * Settings.ScreenBrightness / 100) };
+            if (light.State is not { On: true } || sent is not { } last || IsNoticeableChange(last, target))
+            {
+                if (!await light.SetAsync(new LightState(true, target.Brightness, Xy: ColorMath.ColorToXy(target.Color))))
+                {
+                    await Task.Delay(RetryInterval, token);
+                    continue;
+                }
+
+                sent = target;
+            }
+
+            seen = frame.Number;
         }
     }
 
@@ -136,137 +130,10 @@ internal sealed class ScreenSync
     /// Compares against what was last sent rather than the previous frame, so a slow fade made of tiny steps still
     /// goes out once it adds up.
     /// </summary>
-    private bool IsNoticeableChange(HueLight light, Color color, byte brightness)
+    private static bool IsNoticeableChange(ZoneColor sent, ZoneColor target)
     {
-        if (light.State is not { On: true })
-        {
-            return true;
-        }
-
-        if (!_lastSent.TryGetValue(light, out (Color Color, byte Brightness) sent))
-        {
-            return true;
-        }
-
-        int brightnessChange = Math.Abs(sent.Brightness - brightness);
-        int redChange = Math.Abs(sent.Color.R - color.R);
-        int greenChange = Math.Abs(sent.Color.G - color.G);
-        int blueChange = Math.Abs(sent.Color.B - color.B);
-        int colorChange = Math.Max(redChange, Math.Max(greenChange, blueChange));
-        return brightnessChange > 2 || colorChange > 4;
+        (Color a, Color b) = (sent.Color, target.Color);
+        int colorChange = Math.Max(Math.Abs(a.R - b.R), Math.Max(Math.Abs(a.G - b.G), Math.Abs(a.B - b.B)));
+        return colorChange > 4 || Math.Abs(sent.Brightness - target.Brightness) > 2;
     }
-
-    /// <summary>
-    /// The newest frame for a light that has seen frame number <paramref name="seen"/>. A capture only reports each
-    /// screen change once, so the lights share captures: a light that missed a frame while busy gets it right away,
-    /// otherwise it joins the capture in progress (or starts one), which waits for the screen to change. Separate
-    /// captures would let one light take a change the other then waits for. UI thread only, so no locking needed.
-    /// </summary>
-    private Task<Frame> NextFrameAsync(int seen)
-    {
-        if (_latest.Number > seen)
-        {
-            return Task.FromResult(_latest);
-        }
-
-        return _capturing ??= CaptureAsync();
-    }
-
-    private async Task<Frame> CaptureAsync()
-    {
-        try
-        {
-            long started = Stopwatch.GetTimestamp();
-            (Color, byte)[] averages = await Task.Run(() => CaptureAverages(_capture!, _screen!));
-            _captureTotal += Stopwatch.GetElapsedTime(started);
-            _captures++;
-            return _latest = new Frame(_latest.Number + 1, averages);
-        }
-        finally
-        {
-            _capturing = null;
-        }
-    }
-
-    /// <returns>Average color and brightness of each zone, indexed by <see cref="ScreenZone"/>.</returns>
-    private static (Color, byte)[] CaptureAverages(IScreenCapture capture, ICaptureZone screen)
-    {
-        capture.CaptureScreen();
-        using IDisposable _ = screen.Lock();
-        ReadOnlySpan<byte> pixels = screen.RawBuffer;
-        (int stride, int width, int height) = (screen.Stride, screen.Width, screen.Height);
-        return
-        [
-            Average(pixels, stride, height, 0, width / 2),
-            Average(pixels, stride, height, 0, width),
-            Average(pixels, stride, height, width / 2, width),
-        ];
-    }
-
-    /// <returns>Average color of columns [x0, x1), and a brightness (1–254) from how bright that area is.</returns>
-    private static (Color Color, byte Brightness) Average(ReadOnlySpan<byte> bgra, int stride, int height, int x0, int x1)
-    {
-        double r = 0, g = 0, b = 0, level = 0;
-        int lit = 0, total = 0;
-        for (int y = 0; y < height; y++)
-        {
-            for (int x = x0; x < x1; x++)
-            {
-                int i = y * stride + x * 4;
-                byte max = Math.Max(bgra[i + 2], Math.Max(bgra[i + 1], bgra[i]));
-                level += max;
-                total++;
-                // Near-black pixels (letterboxing, dark UI) would drag every color toward grey.
-                if (max < 16)
-                {
-                    continue;
-                }
-
-                b += bgra[i];
-                g += bgra[i + 1];
-                r += bgra[i + 2];
-                lit++;
-            }
-        }
-
-        byte brightness = (byte)Math.Clamp(level / total / 255 * 254, 1, 254);
-        if (lit == 0)
-        {
-            return (Colors.White, brightness);
-        }
-
-        // A raw screen average comes out muddy, so push it away from grey.
-        (r, g, b) = (r / lit, g / lit, b / lit);
-        double gray = (r + g + b) / 3;
-        byte Boost(double c) => (byte)Math.Clamp(gray + (c - gray) * 1.6, 0, 255);
-        return (Color.FromRgb(Boost(r), Boost(g), Boost(b)), brightness);
-    }
-
-    private void Report()
-    {
-        TimeSpan elapsed = Stopwatch.GetElapsedTime(_lastReport);
-        if (elapsed < TimeSpan.FromSeconds(1))
-        {
-            return;
-        }
-
-        var report = new StringBuilder();
-        report.Append(_captures == 0
-            ? "Capture: none"
-            : $"Capture: {_captures / elapsed.TotalSeconds:0}/s · avg {_captureTotal.TotalMilliseconds / _captures:0.0} ms");
-        (_captureTotal, _captures) = (TimeSpan.Zero, 0);
-
-        for (int i = 0; i < _lights.Count; i++)
-        {
-            report.Append($"\nLight {i + 1}: {_lights[i].Stats.Take()}");
-            report.Append($"\n    {_lights[i].DescribeConnection()}");
-        }
-
-        _lastReport = Stopwatch.GetTimestamp();
-        Measured?.Invoke(report.ToString());
-    }
-
-    /// <param name="Number">Counts captures since following the current display, so a light knows what it has seen.</param>
-    /// <param name="Averages">Average color and brightness of each zone, indexed by <see cref="ScreenZone"/>.</param>
-    private readonly record struct Frame(int Number, (Color Color, byte Brightness)[] Averages);
 }
