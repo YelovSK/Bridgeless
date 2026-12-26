@@ -10,9 +10,10 @@ public partial class LightCard : UserControl
 {
     private readonly IReadOnlyList<HueLight> _lights;
     private readonly bool _hasTemperature, _hasColor;
-    // Set while showing the lights' state in the controls, so it doesn't echo back as writes. Starts set because
-    // Avalonia coerces slider values late (on first show), and nothing should be sent before the real state is known.
-    private bool _suppressWrites = true;
+    // What the card's controls stand for. Null until the lights report their real state; nothing is sent before that.
+    private LightState? _state;
+    // Set while showing a state in the controls, so it doesn't echo back as writes.
+    private bool _showing;
 
     public LightCard(string name, IReadOnlyList<HueLight> lights)
     {
@@ -28,9 +29,9 @@ public partial class LightCard : UserControl
         Mode.SelectionChanged += (_, _) =>
         {
             ShowMode();
-            SendAll();
+            SendColor();
         };
-        // Writes stay off until RefreshAsync confirms it, but showing the last known state avoids a blank card.
+        // Not confirmed by the lights yet, but showing the last known state avoids a blank card.
         if (lights.FirstOrDefault(l => l.State != null)?.State is { } known)
         {
             Show(known);
@@ -46,30 +47,28 @@ public partial class LightCard : UserControl
             Status.Text = "Connecting…";
         }
 
+        LightState? before = _state;
         LightState?[] states = await Task.WhenAll(_lights.Select(l => l.ReadStateAsync()));
         ShowReachability();
         LightState? state = states.FirstOrDefault(s => s != null);
         Power.IsEnabled = Controls.IsEnabled = state != null;
-        if (state == null)
+        // A control changed during the read is newer than what was read.
+        if (state != null && _state == before)
         {
-            return;
+            _state = state;
+            Show(state);
         }
-
-        _suppressWrites = true;
-        Show(state);
-        _suppressWrites = false;
     }
 
     /// <summary>Sends the card's own settings back to its lights, to take over again after screen sync.</summary>
     public Task RestoreAsync()
     {
-        // Never got the lights' real state, so there are no settings of ours to restore.
-        if (_suppressWrites)
+        if (_state == null)
         {
             return RefreshAsync();
         }
 
-        SendAll();
+        Send(_state);
         return Task.CompletedTask;
     }
 
@@ -93,6 +92,7 @@ public partial class LightCard : UserControl
 
     private void Show(LightState state)
     {
+        _showing = true;
         Power.IsChecked = state.On;
         Brightness.Value = state.Brightness;
         if (state.Kelvin is { } kelvin && _hasTemperature)
@@ -105,6 +105,8 @@ public partial class LightCard : UserControl
             Mode.SelectedIndex = 1;
             Hue.Value = ColorMath.XyToColor(x, y).ToHsv().H;
         }
+
+        _showing = false;
     }
 
     private void ShowMode()
@@ -121,21 +123,28 @@ public partial class LightCard : UserControl
             : $"{unreachable} of {_lights.Count} unreachable";
     }
 
-    private void OnControlChanged(object? sender, RoutedEventArgs e) => SendAll();
+    // Leaves the color as the light reported it, since the sliders can't represent every color, like pastels.
+    private void OnLevelChanged(object? sender, RoutedEventArgs e) =>
+        Change(state => state with { On = Power.IsChecked == true, Brightness = (byte)Brightness.Value });
 
-    /// <summary>Sends the whole card state on any change, so one write brings the light fully up to date.</summary>
-    private void SendAll()
+    private void OnColorChanged(object? sender, RoutedEventArgs e) => SendColor();
+
+    private void SendColor() =>
+        Change(state => ColorMode
+            ? state with { Kelvin = null, Xy = ColorMath.ColorToXy(ColorMath.HueToColor(Hue.Value)) }
+            : state with { Kelvin = (int)Temperature.Value, Xy = null });
+
+    private void Change(Func<LightState, LightState> change)
     {
-        if (_suppressWrites)
+        if (!_showing && _state != null)
         {
-            return;
+            _state = change(_state);
+            Send(_state);
         }
+    }
 
-        bool on = Power.IsChecked == true;
-        byte brightness = (byte)Brightness.Value;
-        LightState state = ColorMode
-            ? new LightState(on, brightness, Xy: ColorMath.ColorToXy(ColorMath.HueToColor(Hue.Value)))
-            : new LightState(on, brightness, Kelvin: (int)Temperature.Value);
+    private void Send(LightState state)
+    {
         foreach (HueLight light in _lights)
         {
             light.Set(state);

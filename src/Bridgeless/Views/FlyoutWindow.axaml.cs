@@ -17,6 +17,7 @@ public partial class FlyoutWindow : Window
     private List<HueLight> _lights = [];
     private IReadOnlyList<Display> _displays = [];
     private bool _buildingDisplayPicker;
+    private bool _scanning;
     private DateTime _hiddenAt;
 
     public FlyoutWindow()
@@ -66,6 +67,12 @@ public partial class FlyoutWindow : Window
 
     public async Task RescanAsync()
     {
+        if (_scanning)
+        {
+            return;
+        }
+
+        _scanning = true;
         // Screen sync works on a fixed set of lights, so it restarts with the new ones.
         _screenSync.Stop();
         foreach (HueLight light in _lights)
@@ -73,11 +80,14 @@ public partial class FlyoutWindow : Window
             light.Dispose();
         }
 
+        _lights = [];
         Cards.Children.Clear();
+        Zones.Children.Clear();
         Status.Text = "Looking for paired Hue lights…";
         Status.IsVisible = true;
 
         _lights = await HueLight.FindPairedAsync();
+        _scanning = false;
         Mode.IsVisible = _lights.Count > 0;
         TogetherRow.IsVisible = _lights.Count > 1;
         BuildDisplayPicker();
