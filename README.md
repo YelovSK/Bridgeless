@@ -31,6 +31,12 @@ Requires the .NET 10 SDK and Windows 11. The app is published with Native AOT, w
 dotnet publish src/Bridgeless -c Release -r win-x64
 ```
 
+To build it and install it for yourself, run `install.ps1` instead. It copies the app to `%LocalAppData%\Programs\Bridgeless`, adds a Start menu shortcut, and starts it. Run it again to update.
+
+```powershell
+powershell -ExecutionPolicy Bypass -File install.ps1
+```
+
 ## How it works
 
 **Talking to the lights.** Bridgeless Hue lights expose a Bluetooth LE GATT service (`932c32bd-0000-…`) with one characteristic per setting: power, brightness, color temperature (mireds) and color (CIE xy). There's also a combined control characteristic (`932c32bd-0007-…`) that takes all of them plus a transition time in one write, using a format from the [HueBLE](https://github.com/flip-dots/HueBLE) project. The app sends every change through it, with no transition, so lights react instantly. It uses the built-in Windows Bluetooth APIs, with no extra Bluetooth library. Writes are coalesced: at most one is in flight per light, and a newer state replaces the waiting one, so dragging a slider never floods the light.
